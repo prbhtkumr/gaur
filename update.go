@@ -45,8 +45,9 @@ func (m *model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// 1. Global Intercepts (Highest Priority)
 	if key.Matches(msg, m.keys.Quit) {
-		// 'q' should only quit if input is not focused and no mirror update is running
-		if !m.textInput.Focused() && !m.mirrorUpdating {
+		// 'q' should only quit if input is not focused, no mirror update is running,
+		// and the error overlay is not open (error overlay handles 'q' to dismiss).
+		if !m.textInput.Focused() && !m.mirrorUpdating && !m.showErrorOverlay {
 			if m.cancelFunc != nil {
 				m.cancelFunc()
 			}
@@ -249,7 +250,7 @@ func (m *model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Mark):
 		return m.handleMarking()
 	case msg.String() == "*":
-		if len(m.markedPackages) > 0 {
+		if len(m.markedPackages) > 0 && (m.mode == modeInstall || m.mode == modeRemove || m.mode == modeUpdateSelective) {
 			m.selectionPanelFocused = true
 			m.selectionPanelIndex = 0
 		}

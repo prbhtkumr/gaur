@@ -832,17 +832,15 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 	// ═══════════════════════════════════════════════════════
 	// Bar Layout Constants - ensures all bars align perfectly
 	// ═══════════════════════════════════════════════════════
-	// availableDashboardWidth accounts for dashboardPanel borders (-2) and dashboardContent padding (-4 total)
-	safeWidth := innerWidth - 6
-	if safeWidth < 60 {
-		safeWidth = 60
+	// contentWidth accounts for dashboardPanel borders (-2) and dashboardContent padding (-2)
+	// plus lipgloss Width(innerWidth-4) sizing (-2).
+	contentWidth := innerWidth - 6
+	if contentWidth < 1 {
+		contentWidth = 1
 	}
 
 	barStartCol := 0
-	repoContentWidth := innerWidth - 6
-	if repoContentWidth < 1 {
-		repoContentWidth = 1
-	}
+	repoContentWidth := contentWidth
 	availableBarWidth := repoContentWidth
 
 	renderBarLine := func(bar string, suffix string) string {
@@ -866,9 +864,10 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 		Bold(true).
 		Foreground(currentTheme.TitleColor)
 
-	topBoxWidth := (safeWidth - 2) / 2
-	if topBoxWidth < 30 {
-		topBoxWidth = 30
+	topBoxWidth := (contentWidth - 2) / 2
+	topSideBySide := topBoxWidth >= 34
+	if !topSideBySide {
+		topBoxWidth = contentWidth
 	}
 
 	renderBarMetricLine := func(char, label, valueStr string, value, total int64, color lipgloss.Color, currentBoxWidth int, colorWhenZero bool) string {
@@ -890,14 +889,14 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 		valuePart := lipgloss.NewStyle().Width(10).Render(vStyle.Render(valueStr))
 
 		internalBoxWidth := currentBoxWidth - 4
-		const textWidth = 26 // 12 + 10 + 4
-		dynamicBarWidth := internalBoxWidth - textWidth - 2
-		if dynamicBarWidth < 5 {
-			dynamicBarWidth = 5
+		const textWidth = 28 // "  "(2) + label(12) + " │ "(3) + value(10) + " "(1)
+		dynamicBarWidth := internalBoxWidth - textWidth
+		if dynamicBarWidth < 0 {
+			dynamicBarWidth = 0
 		}
 
 		bar := ""
-		if value > 0 && total > 0 {
+		if dynamicBarWidth > 0 && value > 0 && total > 0 {
 			filled := int(float64(value) / float64(total) * float64(dynamicBarWidth))
 			if filled < 1 && value > 0 {
 				filled = 1
@@ -908,6 +907,9 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 			bar = lipgloss.NewStyle().Background(color).Render(strings.Repeat(" ", filled))
 		}
 
+		if dynamicBarWidth == 0 {
+			return "  " + labelPart + " │ " + valuePart
+		}
 		return "  " + labelPart + " │ " + valuePart + " " + bar
 	}
 
@@ -959,15 +961,18 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 	renderBox := func(title string, lines []string, width int) string {
 		var b strings.Builder
 
-		innerWidth := width - 4
-		if innerWidth < 10 {
-			innerWidth = 10
+		boxInner := width - 4
+		if boxInner < 1 {
+			boxInner = 1
 		}
 
+		if lipgloss.Width(title) > boxInner {
+			title = truncateWithAnsi(title, boxInner)
+		}
 		titleLen := lipgloss.Width(title)
 		topLeft := borderColor.Render("╭─")
 		topRight := borderColor.Render("─╮")
-		topPadding := innerWidth - titleLen
+		topPadding := boxInner - titleLen
 		if topPadding < 0 {
 			topPadding = 0
 		}
@@ -979,15 +984,15 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 			// Ensure no internal newlines break the box formatting
 			cleanLine := strings.ReplaceAll(line, "\n", " ")
 			lineWidth := lipgloss.Width(cleanLine)
-			padding := innerWidth - lineWidth
+			padding := boxInner - lineWidth
 			if padding < 0 {
-				cleanLine = truncateWithAnsi(cleanLine, innerWidth)
+				cleanLine = truncateWithAnsi(cleanLine, boxInner)
 				padding = 0
 			}
 			b.WriteString(leftBorder + cleanLine + strings.Repeat(" ", padding) + rightBorder + "\n")
 		}
 
-		b.WriteString(borderColor.Render("╰" + strings.Repeat("─", innerWidth+2) + "╯"))
+		b.WriteString(borderColor.Render("╰" + strings.Repeat("─", boxInner+2) + "╯"))
 
 		return b.String()
 	}
@@ -999,7 +1004,12 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 	diskSpaceTitle := fmt.Sprintf(" \uf0c7  Disk Space (/:%.0f%%) ", m.dashboard.DiskUsedPercent*100)
 	storageBox := renderBox(boxTitleStyle.Render(diskSpaceTitle), storageLines, topBoxWidth)
 
-	topRow := lipgloss.JoinHorizontal(lipgloss.Top, countsBox, "  ", storageBox)
+	var topRow string
+	if topSideBySide {
+		topRow = lipgloss.JoinHorizontal(lipgloss.Top, countsBox, "  ", storageBox)
+	} else {
+		topRow = lipgloss.JoinVertical(lipgloss.Left, countsBox, storageBox)
+	}
 	dashboard.WriteString(topRow + "\n\n")
 
 	// Repo Distribution Bar
@@ -1098,13 +1108,30 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 	// ═══════════════════════════════════════════════════════
 	// Bottom Row: Top by Weight, Cache Hogs & Recently Installed
 	// ═══════════════════════════════════════════════════════
-	bottomVizWidth := (safeWidth - 4) / 3 // 2 spaces between boxes
-	if bottomVizWidth < 30 {
-		bottomVizWidth = 30
+	const minBottomBoxWidth = 30
+	threeUpWidth := (contentWidth - 4) / 3 // 2 spaces between 3 boxes
+	twoUpWidth := (contentWidth - 2) / 2   // 2 spaces between 2 boxes
+
+	var topWeightW, cacheHogsW, recentW int
+	var bottomLayout int // 3 = side-by-side, 2 = 2+1, 1 = stacked
+	switch {
+	case threeUpWidth >= minBottomBoxWidth:
+		bottomLayout = 3
+		topWeightW, cacheHogsW, recentW = threeUpWidth, threeUpWidth, threeUpWidth
+	case twoUpWidth >= minBottomBoxWidth:
+		bottomLayout = 2
+		topWeightW, cacheHogsW, recentW = twoUpWidth, twoUpWidth, contentWidth
+	default:
+		bottomLayout = 1
+		topWeightW, cacheHogsW, recentW = contentWidth, contentWidth, contentWidth
 	}
-	boxInnerW := bottomVizWidth - 4
-	if boxInnerW < 10 {
-		boxInnerW = 10
+
+	innerBoxWidth := func(w int) int {
+		iw := w - 4
+		if iw < 1 {
+			return 1
+		}
+		return iw
 	}
 
 	formatTableRow := func(rank int, name string, nameW int, nameColor lipgloss.Color, valStr string, valStyle lipgloss.Style) string {
@@ -1123,7 +1150,7 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 			count = 5
 		} // Cut down to 5
 
-		nameW := boxInnerW - 15 // rank(3) + space(1) + space(1) + size(~10)
+		nameW := innerBoxWidth(topWeightW) - 15 // rank(3) + space(1) + space(1) + size(~10)
 		if nameW < 5 {
 			nameW = 5
 		}
@@ -1141,7 +1168,7 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 			topWeightLines = append(topWeightLines, formatTableRow(i+1, pkg.Name, nameW, cyanColor, fmt.Sprintf("%10s", pkg.Size), lipgloss.NewStyle().Foreground(sizeColor)))
 		}
 	}
-	topWeightBox := renderBox(boxTitleStyle.Render(" \ueddf  Top by Weight "), topWeightLines, bottomVizWidth)
+	topWeightBox := renderBox(boxTitleStyle.Render(" \ueddf  Top by Weight "), topWeightLines, topWeightW)
 
 	var topCacheLines []string
 	if len(m.dashboard.TopCacheHogs) > 0 {
@@ -1150,7 +1177,7 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 			count = 5
 		}
 
-		nameW := boxInnerW - 15 // rank(3) + space(1) + space(1) + size(~10)
+		nameW := innerBoxWidth(cacheHogsW) - 15 // rank(3) + space(1) + space(1) + size(~10)
 		if nameW < 5 {
 			nameW = 5
 		}
@@ -1160,20 +1187,29 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 			topCacheLines = append(topCacheLines, formatTableRow(i+1, pkg.Name, nameW, orangeColor, fmt.Sprintf("%10s", pkg.Size), lipgloss.NewStyle().Foreground(yellowColor)))
 		}
 	}
-	cacheHogsBox := renderBox(boxTitleStyle.Render(" \uf0c7  Top Cache Hogs "), topCacheLines, bottomVizWidth)
+	cacheHogsBox := renderBox(boxTitleStyle.Render(" \uf0c7  Top Cache Hogs "), topCacheLines, cacheHogsW)
 
 	var recentLines []string
 	for i, pkg := range m.dashboard.RecentlyInstalled {
-		nameW := boxInnerW - 22 // rank(3) + space(1) + time(16) + space(1) + extra
+		nameW := innerBoxWidth(recentW) - 22 // rank(3) + space(1) + time(16) + space(1) + extra
 		if nameW < 5 {
 			nameW = 5
 		}
 
 		recentLines = append(recentLines, formatTableRow(i+1, pkg.Name, nameW, greenColor, pkg.Timestamp, lipgloss.NewStyle().Foreground(dimColor)))
 	}
-	recentBox := renderBox(boxTitleStyle.Render(" \uf1da  Recently Installed "), recentLines, bottomVizWidth)
+	recentBox := renderBox(boxTitleStyle.Render(" \uf1da  Recently Installed "), recentLines, recentW)
 
-	bottomRow := lipgloss.JoinHorizontal(lipgloss.Top, topWeightBox, "  ", cacheHogsBox, "  ", recentBox)
+	var bottomRow string
+	switch bottomLayout {
+	case 3:
+		bottomRow = lipgloss.JoinHorizontal(lipgloss.Top, topWeightBox, "  ", cacheHogsBox, "  ", recentBox)
+	case 2:
+		pairRow := lipgloss.JoinHorizontal(lipgloss.Top, topWeightBox, "  ", cacheHogsBox)
+		bottomRow = lipgloss.JoinVertical(lipgloss.Left, pairRow, recentBox)
+	default:
+		bottomRow = lipgloss.JoinVertical(lipgloss.Left, topWeightBox, cacheHogsBox, recentBox)
+	}
 	dashboard.WriteString(bottomRow)
 
 	// Total height = innerHeight. Footer = 1 line.

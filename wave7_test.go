@@ -442,3 +442,129 @@ func TestInstallQueryTailVisibleOnResizeAndRepoReload(t *testing.T) {
 		}
 	})
 }
+
+func TestErrorOverlay_QuitKeyDismissesInsteadOfQuitting(t *testing.T) {
+	m := testModel(t, modeUpdate, DefaultConfig())
+	m.textInput.Blur()
+	m.showErrorOverlay = true
+	m.errorTitle = "Update failed"
+	m.errorMessage = "Network unreachable"
+
+	res, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	got := res.(*model)
+	if got.showErrorOverlay {
+		t.Fatal("expected 'q' to dismiss error overlay")
+	}
+	if cmd != nil {
+		if _, isQuit := cmd().(tea.QuitMsg); isQuit {
+			t.Fatal("expected 'q' on error overlay not to return tea.Quit")
+		}
+	}
+}
+
+func TestCacheSelective_AsteriskDoesNotFocusInvisibleSelectionPanel(t *testing.T) {
+	m := testModel(t, modeCacheSelective, DefaultConfig())
+	m.loading = false
+	m.filtered = []Package{{Name: "ripgrep", Source: "cache", Size: "12.00 MiB"}}
+	m.selectedIndex = 0
+	m.textInput.Blur()
+
+	// Mark a package with Tab.
+	res, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = res.(*model)
+	if len(m.markedPackages) != 1 {
+		t.Fatalf("expected 1 marked package after Tab, got %d", len(m.markedPackages))
+	}
+
+	// Pressing '*' must NOT focus the invisible selection panel in modeCacheSelective.
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("*")})
+	m = res.(*model)
+	if m.selectionPanelFocused {
+		t.Fatal("expected '*' not to focus selection panel in modeCacheSelective")
+	}
+
+	// '/' must still focus the search text input.
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+	m = res.(*model)
+	if !m.textInput.Focused() {
+		t.Fatal("expected '/' to focus textInput after pressing '*' in modeCacheSelective")
+	}
+}
+
+func TestDashboardResponsiveBorders_NoWrapOrBreak(t *testing.T) {
+	data := DashboardData{
+		TotalPackages:       1234,
+		ExplicitlyInstalled: 321,
+		ForeignPackages:     45,
+		MissingFromAUR:      2,
+		Orphans:             7,
+		TotalSize:           "12.34 GiB",
+		TotalSizeBytes:      12 * 1024 * 1024 * 1024,
+		CleanerSize:         "2.50 GiB",
+		CleanerSizeBytes:    2560 * 1024 * 1024,
+		DiskTotal:           "500.00 GiB",
+		DiskUsed:            "200.00 GiB",
+		DiskUsedPercent:     0.40,
+		RepoDistribution:    map[string]int{"core": 250, "extra": 800, "multilib": 100, "chaotic-aur": 39},
+		TopPackages: []PackageSize{
+			{Name: "linux-firmware", Size: "1.20 GiB"},
+			{Name: "mesa", Size: "450.00 MiB"},
+		},
+		TopCacheHogs: []PackageSize{
+			{Name: "firefox", Size: "850.00 MiB"},
+			{Name: "chromium", Size: "620.00 MiB"},
+		},
+		RecentlyInstalled: []RecentPackage{
+			{Name: "ripgrep", Timestamp: "2026-12-31 12:00"},
+			{Name: "fd", Timestamp: "2026-12-30 09:15"},
+		},
+	}
+
+	cases := []struct {
+		name           string
+		w, h           int
+		expectAllBoxes bool
+	}{
+		{"60x24", 60, 24, false},
+		{"80x24", 80, 24, false},
+		{"100x30", 100, 30, true},
+		{"60x45", 60, 45, true},
+		{"80x36", 80, 36, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testModel(t, modeDashboard, DefaultConfig())
+			m.width = tc.w
+			m.height = tc.h
+			m.loading = false
+			m.dashboard = data
+
+			rendered := stripSGR(m.renderDashboard("help", tc.w, tc.h))
+			lines := strings.Split(rendered, "\n")
+			if len(lines) != tc.h {
+				t.Fatalf("height = %d, want %d\n%s", len(lines), tc.h, rendered)
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w > tc.w {
+					t.Errorf("line %d exceeds width %d (got %d): %q", i, tc.w, w, line)
+				}
+				// Every inner box header opened with "╭─" must close with "─╮" on the same line,
+				// and every outer/inner corner count must stay balanced.
+				if strings.Count(line, "╭") != strings.Count(line, "╮") {
+					t.Errorf("line %d has unbalanced top box borders: %q", i, line)
+				}
+				if strings.Count(line, "╰") != strings.Count(line, "╯") {
+					t.Errorf("line %d has unbalanced bottom box borders: %q", i, line)
+				}
+			}
+			if tc.expectAllBoxes {
+				for _, title := range []string{"Package Counts", "Disk Space", "Top by Weight", "Top Cache Hogs", "Recently Installed"} {
+					if !strings.Contains(rendered, title) {
+						t.Errorf("expected box %q to appear intact at %s:\n%s", title, tc.name, rendered)
+					}
+				}
+			}
+		})
+	}
+}
