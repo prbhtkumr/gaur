@@ -83,21 +83,6 @@ func TestCurrentPackageList(t *testing.T) {
 	}
 }
 
-func TestMaxSelectableIndex(t *testing.T) {
-	m := model{
-		mode:     modeInstall,
-		filtered: []Package{{Name: "pkg1"}, {Name: "pkg2"}},
-	}
-	if m.maxSelectableIndex() != 1 {
-		t.Errorf("maxSelectableIndex = %d, want 1", m.maxSelectableIndex())
-	}
-
-	m.filtered = []Package{}
-	if m.maxSelectableIndex() != 0 {
-		t.Errorf("maxSelectableIndex (empty) = %d, want 0", m.maxSelectableIndex())
-	}
-}
-
 func TestSelectedPackage(t *testing.T) {
 	pkg1 := Package{Name: "pkg1"}
 	pkg2 := Package{Name: "pkg2"}
@@ -137,8 +122,10 @@ func TestSelectedPackage(t *testing.T) {
 func TestEnsureDetailsLoaded(t *testing.T) {
 	pkg := &Package{Name: "git"}
 	m := model{
-		mode:         modeInstall,
-		detailsCache: map[string]string{"git": "Fast, scalable, distributed VCS"},
+		mode: modeInstall,
+		detailsState: detailsState{
+			detailsCache: map[string]string{"git": "Fast, scalable, distributed VCS"},
+		},
 	}
 
 	// 1. Cached hit
@@ -269,33 +256,45 @@ func TestSwitchToMode(t *testing.T) {
 
 func TestModelSubStateResets(t *testing.T) {
 	m := &model{
-		searchingAUR:          true,
-		lastAURQuery:          "test-query",
-		searchStatus:          "Searching...",
-		searchError:           true,
-		searchTerm:            "term",
-		lastQuery:             "query",
-		aurPackages:           []Package{{Name: "pkg1"}},
-		markedPackages:        map[string]bool{"pkg1": true},
-		selectionPanelFocused: true,
-		selectionPanelIndex:   3,
-		selectionScrollOffset: 2,
-		packageDetails:        "details",
-		detailsForPackage:     "pkg1",
-		detailsScrollOffset:   5,
-		loadingDetails:        true,
-		showConfirmation:      true,
-		confirmPackages:       []string{"pkg1"},
-		confirmScrollOffset:   4,
-		maxConfirmScroll:      10,
-		showErrorOverlay:      true,
-		errorTitle:            "Error Title",
-		errorMessage:          "Error Message",
-		errorDetails:          "Error Details",
-		cacheToFree:           1024,
-		selectedIndex:         7,
-		updateScrollOffset:    3,
-		cacheMenuIndex:        2,
+		aurPackages:        []Package{{Name: "pkg1"}},
+		selectedIndex:      7,
+		updateScrollOffset: 3,
+		searchState: searchState{
+			searchingAUR: true,
+			lastAURQuery: "test-query",
+			searchStatus: "Searching...",
+			searchError:  true,
+			searchTerm:   "term",
+			lastQuery:    "query",
+		},
+		selectionState: selectionState{
+			markedPackages:        map[string]bool{"pkg1": true},
+			selectionPanelFocused: true,
+			selectionPanelIndex:   3,
+			selectionScrollOffset: 2,
+		},
+		detailsState: detailsState{
+			packageDetails:      "details",
+			detailsForPackage:   "pkg1",
+			detailsScrollOffset: 5,
+			loadingDetails:      true,
+		},
+		confirmState: confirmState{
+			showConfirmation:    true,
+			confirmPackages:     []string{"pkg1"},
+			confirmScrollOffset: 4,
+			maxConfirmScroll:    10,
+		},
+		errorState: errorState{
+			showErrorOverlay: true,
+			errorTitle:       "Error Title",
+			errorMessage:     "Error Message",
+			errorDetails:     "Error Details",
+		},
+		cacheState: cacheState{
+			cacheToFree:    1024,
+			cacheMenuIndex: 2,
+		},
 	}
 	m.textInput.SetValue("input value")
 

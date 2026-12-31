@@ -185,7 +185,7 @@ func searchAURWithContext(ctx context.Context, c *Config, query string, r ...Com
 			return aurSearchMsg{packages: []Package{}, query: query, timeTaken: duration}
 		}
 
-		packages := parseAUROutput(string(stdout))
+		packages := parsePackageOutput(string(stdout))
 		return aurSearchMsg{packages: packages, query: query, timeTaken: duration}
 	}
 }

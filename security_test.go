@@ -567,7 +567,7 @@ func TestConfigurationHijacking(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
-					m := &model{config: cfg, settingsDirty: true}
+					m := &model{config: cfg, settingsState: settingsState{settingsDirty: true}}
 					m.saveSettingsToDisk()
 					if m.settingsDirty {
 						t.Fatal("settings save failed")

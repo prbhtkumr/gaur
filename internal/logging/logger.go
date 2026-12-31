@@ -358,48 +358,9 @@ func LogCommandResult(action string, success bool, err error) {
 	}
 }
 
-// LogSearch logs a search operation.
-func LogSearch(source, query string, resultCount int, duration time.Duration) {
-	LogDebug("SEARCH", "%s search for '%s': %d results in %v", source, query, resultCount, duration)
-}
-
-// LogPackageOperation logs a package operation (install/remove/update).
-func LogPackageOperation(operation string, packages []string, confirmed bool) {
-	if confirmed {
-		LogInfo("PKG", "%s confirmed for %d package(s)", operation, len(packages))
-		LogDebug("PKG", "%s packages: %v", operation, packages)
-	} else {
-		LogDebug("PKG", "%s cancelled for %d package(s)", operation, len(packages))
-	}
-}
-
-// LogSettingChange logs a configuration setting change.
-func LogSettingChange(setting, oldValue, newValue string) {
-	LogInfo("CONFIG", "Setting changed: %s = %s (was: %s)", setting, newValue, oldValue)
-}
-
-// LogDataLoad logs data loading operations.
-func LogDataLoad(dataType string, count int, duration time.Duration, err error) {
-	if err != nil {
-		LogError("DATA", "Failed to load %s: %v", dataType, err)
-	} else {
-		LogDebug("DATA", "Loaded %s: %d items in %v", dataType, count, duration)
-	}
-}
-
-// LogMouseEvent logs mouse events (verbose level only).
-func LogMouseEvent(action string, x, y int) {
-	LogVerbose("INPUT", "Mouse: %s at (%d, %d)", action, x, y)
-}
-
 // LogCacheOperation logs cache cleaning operations.
 func LogCacheOperation(strategy string, estimatedSize string) {
 	LogInfo("CACHE", "Cache clean: %s (estimated: %s)", strategy, estimatedSize)
-}
-
-// LogRefresh logs refresh operations.
-func LogRefresh(trigger string) {
-	LogInfo("REFRESH", "Full refresh triggered by: %s", trigger)
 }
 
 // GetLogFilePath returns the current log file path.

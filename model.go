@@ -9,30 +9,39 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// Model
-type model struct {
-	config                Config
-	runner                CommandRunner
-	ctx                   context.Context
-	cancelFunc            context.CancelFunc
-	aurCancelFunc         context.CancelFunc
-	keys                  KeyMap
-	theme                 Theme
-	themeLoader           *ThemeLoader
-	textInput             textinput.Model
-	repoPackages          []Package       // All repo packages from local cache
-	aurPackages           []Package       // AUR packages from last search
-	installedSet          map[string]bool // Quick lookup for installed packages
-	packages              []Package
-	filtered              []Package
-	installed             []Package
-	filteredInstalled     []Package
-	matchIndices          map[int][]int // Maps package index to matched character indices
-	selectedIndex         int
+// loadingState tracks asynchronous data loading and filter status.
+type loadingState struct {
+	loading          bool
+	loadingDashboard bool
+	loadingRepo      bool
+	loadingInstalled bool
+	loadingUpdates   bool
+	filterRequestID  uint64 // Monotonic ID to drop stale async filter results
+	filterPending    bool   // Whether an async selective filter result is in flight
+}
+
+// searchState tracks query, AUR search lifecycle, and search status display.
+type searchState struct {
+	aurCancelFunc context.CancelFunc
+	lastQuery     string
+	lastAURQuery  string // Last query sent to AUR search
+	aurSearchID   uint64 // Monotonic ID to ignore stale/cancelled AUR search responses
+	searchingAUR  bool   // Whether AUR search is in progress
+	searchTerm    string // Current search term for status line
+	searchStatus  string // "Searching..." or "Search complete..."
+	searchError   bool   // Whether the last search failed
+}
+
+// selectionState tracks marked packages and the selection panel state.
+type selectionState struct {
 	markedPackages        map[string]bool // Packages marked for batch operation
 	selectionPanelFocused bool            // Whether selection panel is focused
 	selectionPanelIndex   int             // Selected index within selection panel
 	selectionScrollOffset int             // Scroll offset for the selection panel
+}
+
+// detailsState tracks package details content, bounded FIFO cache, and scroll state.
+type detailsState struct {
 	packageDetails        string
 	detailsCache          map[string]string // Cache for fetched package details
 	detailsCacheOrder     []string          // FIFO order for detailsCache eviction
@@ -41,52 +50,43 @@ type model struct {
 	detailsScrollOffset   int    // Scroll offset for the dash/details pane
 	maxDetailsScroll      int    // Maximum allowed scroll for dash pane
 	loadingDetails        bool
-	mode                  viewMode
-	width                 int
-	height                int
-	loading               bool
-	loadingDashboard      bool
-	loadingRepo           bool
-	loadingInstalled      bool
-	loadingUpdates        bool
-	filterRequestID       uint64 // Monotonic ID to drop stale async filter results
-	filterPending         bool   // Whether an async selective filter result is in flight
-	statusMessage         string
-	lastQuery             string
-	lastAURQuery          string // Last query sent to AUR search
-	aurSearchID           uint64 // Monotonic ID to ignore stale/cancelled AUR search responses
-	searchingAUR          bool   // Whether AUR search is in progress
-	searchTerm            string // Current search term for status line
-	searchStatus          string // "Searching..." or "Search complete..."
-	searchError           bool   // Whether the last search failed
-	spinner               spinner.Model
-	dashboard             DashboardData
-	// Confirmation dialog state
+}
+
+// confirmState tracks confirmation modal dialog state.
+type confirmState struct {
 	showConfirmation    bool
 	confirmType         confirmationType
 	confirmPackages     []string  // Package names to operate on
 	pendingUpdates      []Package // Updates available (for update confirmation)
 	confirmScrollOffset int       // Scroll offset for confirmation package list
 	maxConfirmScroll    int       // Max scroll for confirmation list
-	// Update selection state
-	updatableAll       []Package // All packages available for update (before selection)
-	updateScrollOffset int       // Scroll offset for the simple update view
-	maxUpdateScroll    int       // Max scroll for update view
-	// Error overlay state
+}
+
+// errorState tracks the error overlay state.
+type errorState struct {
 	showErrorOverlay bool
 	errorTitle       string
 	errorMessage     string
 	errorDetails     string
-	// Cache cleaning state
+}
+
+// cacheState tracks cache cleaning menu state.
+type cacheState struct {
 	cacheMenuIndex int
 	cacheToFree    int64
-	// Settings state
+}
+
+// settingsState tracks settings overlay state.
+type settingsState struct {
 	settingsItems  []SettingItem
 	settingsIndex  int
 	settingsDirty  bool
 	previousMode   viewMode
 	originalHelper string // Track AUR helper change for refresh
-	// Mirror overlay state
+}
+
+// mirrorState tracks mirror update overlay state.
+type mirrorState struct {
 	showMirrorOverlay     bool
 	reflectorInstalled    bool
 	reflectorCheckDone    bool
@@ -96,6 +96,46 @@ type model struct {
 	mirrorError           string
 	mirrorProgressCurrent int // Current number of mirrors processed
 	mirrorProgressTotal   int // Total number of mirrors to process
+}
+
+// Model
+type model struct {
+	config             Config
+	runner             CommandRunner
+	ctx                context.Context
+	cancelFunc         context.CancelFunc
+	keys               KeyMap
+	theme              Theme
+	themeLoader        *ThemeLoader
+	textInput          textinput.Model
+	spinner            spinner.Model
+	dashboard          DashboardData
+	mode               viewMode
+	width              int
+	height             int
+	statusMessage      string
+	repoPackages       []Package       // All repo packages from local cache
+	aurPackages        []Package       // AUR packages from last search
+	installedSet       map[string]bool // Quick lookup for installed packages
+	packages           []Package
+	filtered           []Package
+	installed          []Package
+	filteredInstalled  []Package
+	matchIndices       map[int][]int // Maps package index to matched character indices
+	selectedIndex      int
+	updatableAll       []Package // All packages available for update (before selection)
+	updateScrollOffset int       // Scroll offset for the simple update view
+	maxUpdateScroll    int       // Max scroll for update view
+
+	loadingState
+	searchState
+	selectionState
+	detailsState
+	confirmState
+	errorState
+	cacheState
+	settingsState
+	mirrorState
 }
 
 func initialModel(initialMode viewMode, cfg Config, tl *ThemeLoader, r ...CommandRunner) *model {
@@ -113,27 +153,35 @@ func initialModel(initialMode viewMode, cfg Config, tl *ThemeLoader, r ...Comman
 	ctx, cancel := context.WithCancel(context.Background())
 
 	m := &model{
-		config:         cfg,
-		runner:         getActiveRunner(r...),
-		ctx:            ctx,
-		cancelFunc:     cancel,
-		keys:           NewKeyMap(cfg.Keys),
-		theme:          currentTheme,
-		themeLoader:    tl,
-		textInput:      ti,
-		repoPackages:   []Package{},
-		installedSet:   make(map[string]bool),
-		packages:       []Package{},
-		filtered:       []Package{},
-		installed:      []Package{},
-		markedPackages: make(map[string]bool),
-		detailsCache:   make(map[string]string),
-		selectedIndex:  0,
-		mode:           initialMode,
-		loadingRepo:    true,
-		loadingInstalled: true,
-		spinner:        s,
-		mirrorConfig:   DefaultMirrorConfig(),
+		config:        cfg,
+		runner:        getActiveRunner(r...),
+		ctx:           ctx,
+		cancelFunc:    cancel,
+		keys:          NewKeyMap(cfg.Keys),
+		theme:         currentTheme,
+		themeLoader:   tl,
+		textInput:     ti,
+		spinner:       s,
+		mode:          initialMode,
+		repoPackages:  []Package{},
+		installedSet:  make(map[string]bool),
+		packages:      []Package{},
+		filtered:      []Package{},
+		installed:     []Package{},
+		selectedIndex: 0,
+		loadingState: loadingState{
+			loadingRepo:      true,
+			loadingInstalled: true,
+		},
+		selectionState: selectionState{
+			markedPackages: make(map[string]bool),
+		},
+		detailsState: detailsState{
+			detailsCache: make(map[string]string),
+		},
+		mirrorState: mirrorState{
+			mirrorConfig: DefaultMirrorConfig(),
+		},
 	}
 
 	switch initialMode {
@@ -199,15 +247,6 @@ func (m *model) currentPackageList() []Package {
 	}
 }
 
-// maxSelectableIndex returns the maximum valid index for the current package list.
-func (m *model) maxSelectableIndex() int {
-	pkgList := m.currentPackageList()
-	if len(pkgList) == 0 {
-		return 0
-	}
-	return len(pkgList) - 1
-}
-
 // selectedPackage returns the currently selected package, or nil if none.
 func (m *model) selectedPackage() *Package {
 	pkgList := m.currentPackageList()
@@ -231,14 +270,6 @@ func (m *model) getContext() context.Context {
 		return m.ctx
 	}
 	return context.Background()
-}
-
-// getTheme returns the model's active theme, or currentTheme if unset.
-func (m *model) getTheme() Theme {
-	if m != nil && m.theme.Name != "" {
-		return m.theme
-	}
-	return currentTheme
 }
 
 // isReflectorInstalled returns whether reflector is installed, caching the result per overlay session.

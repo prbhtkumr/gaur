@@ -340,25 +340,3 @@ func TestApplyDefaultsPreservesExplicitWhite(t *testing.T) {
 		t.Errorf("SelectedColor #ffffff was incorrectly overwritten with %q", result.SelectedColor)
 	}
 }
-
-func TestModelThemeLifecycle(t *testing.T) {
-	var nilModel *model
-	if nilModel.getTheme().BorderColor == "" {
-		t.Error("nilModel.getTheme() should return currentTheme with non-empty border color")
-	}
-
-	cfg := DefaultConfig()
-	m := testModel(t, modeInstall, cfg)
-	if m.getTheme().Name == "" {
-		t.Error("m.getTheme() should return initialized theme")
-	}
-
-	customTheme := Theme{
-		Name:        "Custom White",
-		BorderColor: lipgloss.Color("#ffffff"),
-	}
-	m.theme = customTheme
-	if m.getTheme().Name != "Custom White" || string(m.getTheme().BorderColor) != "#ffffff" {
-		t.Errorf("m.getTheme() failed to return model-level custom theme")
-	}
-}

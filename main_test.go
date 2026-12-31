@@ -368,15 +368,15 @@ func TestComputeAllMatchIndices(t *testing.T) {
 	}
 }
 
-// TestParseAUROutput tests AUR output parsing
-func TestParseAUROutput(t *testing.T) {
+// TestParsePackageOutputAUR tests AUR output parsing via parsePackageOutput
+func TestParsePackageOutputAUR(t *testing.T) {
 	sampleOutput := `aur/yay 12.5.7-1
  AUR helper written in Go
 aur/paru 1.9.3-1
  Another AUR helper
 `
 
-	result := parseAUROutput(sampleOutput)
+	result := parsePackageOutput(sampleOutput)
 
 	if len(result) != 2 {
 		t.Errorf("Expected 2 AUR packages, got %d", len(result))

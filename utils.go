@@ -492,12 +492,6 @@ func parsePackageOutput(output string) []Package {
 	return packages
 }
 
-// parseAUROutput parses paru/yay -Ss output for AUR packages.
-// Deprecated: Use parsePackageOutput instead.
-func parseAUROutput(output string) []Package {
-	return parsePackageOutput(output)
-}
-
 func countLines(output string) int {
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	if len(lines) == 1 && lines[0] == "" {

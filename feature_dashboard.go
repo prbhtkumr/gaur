@@ -573,12 +573,6 @@ func parsePaccacheDryRunDetailed(output string) (int, string) {
 	return count, "0 B"
 }
 
-// parsePaccacheDryRun extracts the "disk space saved" string from paccache -d output
-func parsePaccacheDryRun(output string) string {
-	_, size := parsePaccacheDryRunDetailed(output)
-	return size
-}
-
 func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) string {
 
 	activeColor := modeColors[m.mode]

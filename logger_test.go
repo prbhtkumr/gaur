@@ -253,16 +253,11 @@ func TestSpecializedLoggers(t *testing.T) {
 	}
 	defer CloseLogger()
 
-	LogModeChange(modeDashboard, modeInstall)
 	LogCommand("install", []string{"pkg1", "pkg2"})
 	LogCommand("install", []string{})
 	LogCommand("install", []string{"p1", "p2", "p3", "p4", "p5", "p6", "p7"})
 	LogCommandResult("install", true, nil)
-	LogPackageOperation("install", []string{"pkg1"}, true)
-	LogPackageOperation("install", []string{"pkg1"}, false)
-	LogSettingChange("theme", "old", "new")
 	LogCacheOperation("keep3", "100MB")
-	LogRefresh("user-request")
 	data, err := os.ReadFile(GetLogFilePath())
 	if err != nil {
 		t.Fatal(err)
