@@ -208,10 +208,6 @@ func installedRepoDistribution(out []byte) map[string]int {
 	return dist
 }
 
-func getDashboardData(c *Config, r ...CommandRunner) tea.Cmd {
-	return getDashboardDataWithContext(context.Background(), c, r...)
-}
-
 func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRunner) tea.Cmd {
 	// Snapshot config on the caller goroutine to prevent data races.
 	var cfg Config

@@ -17,7 +17,6 @@ import (
 // Thin re-export wrappers for internal/term so callers and tests in package main remain unchanged.
 type PaginatedListConfig = term.PaginatedListConfig
 
-func isUnsafeControlOrBidi(r rune) bool              { return term.IsUnsafeControlOrBidi(r) }
 func sanitizeUntrusted(s string) string              { return term.SanitizeUntrusted(s) }
 func stripNonSGREscapes(s string) string             { return term.StripNonSGREscapes(s) }
 func fitToBox(s string, width, height int) string    { return term.FitToBox(s, width, height) }
@@ -33,7 +32,6 @@ func overlayAt(base, overlay string, baseWidth, baseHeight, startRow, startCol i
 func overlayOnBase(base, overlay string, baseWidth, baseHeight int) string {
 	return term.OverlayOnBase(base, overlay, baseWidth, baseHeight)
 }
-func getKeyDisplay(b key.Binding) string { return term.GetKeyDisplay(b) }
 func renderKeyHint(label string, b key.Binding, style lipgloss.Style) string {
 	return term.RenderKeyHint(label, b, style)
 }

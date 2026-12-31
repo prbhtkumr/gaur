@@ -179,15 +179,15 @@ func TestReadRecentPacmanInstallsFromFile_MissingAndSymlink(t *testing.T) {
 
 func TestDashboardRepoDistribution_CustomBreakoutAndConservation(t *testing.T) {
 	dist := map[string]int{
-		"core":        100,
-		"extra":       500,
-		"multilib":    50,
-		"aur":         10, // excluded from custom breakout, folded into Other for conservation
-		"zeta-repo":   30, // tie at 30 with alpha-repo; alpha-repo must win
-		"alpha-repo":  30,
-		"small-repo":  15,
-		"tiny-repo":   5,
-		"empty-repo":  0,
+		"core":       100,
+		"extra":      500,
+		"multilib":   50,
+		"aur":        10, // excluded from custom breakout, folded into Other for conservation
+		"zeta-repo":  30, // tie at 30 with alpha-repo; alpha-repo must win
+		"alpha-repo": 30,
+		"small-repo": 15,
+		"tiny-repo":  5,
+		"empty-repo": 0,
 	}
 	foreign := 40
 	totalInput := 0

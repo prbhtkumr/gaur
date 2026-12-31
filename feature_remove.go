@@ -8,10 +8,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-func getInstalledPackages(r ...CommandRunner) tea.Cmd {
-	return getInstalledPackagesWithContext(context.Background(), r...)
-}
-
 func getInstalledPackagesWithContext(ctx context.Context, r ...CommandRunner) tea.Cmd {
 	return func() tea.Msg {
 		activeRunner := getActiveRunner(r...)
@@ -26,10 +22,6 @@ func getInstalledPackagesWithContext(ctx context.Context, r ...CommandRunner) te
 		}
 		return installedPackagesMsg{packages: packages}
 	}
-}
-
-func parseInstalledPackages(output string, r ...CommandRunner) ([]Package, error) {
-	return parseInstalledPackagesWithContext(context.Background(), output, r...)
 }
 
 func parseInstalledPackagesWithContext(ctx context.Context, output string, r ...CommandRunner) ([]Package, error) {
@@ -161,12 +153,6 @@ func (m *model) computeFilterInstalledPackages(query string) ([]Package, map[int
 	filtered := fuzzyFilter(candidates, searchQuery, runner)
 	matchIndices := computeAllMatchIndices(filtered, searchQuery)
 	return filtered, matchIndices
-}
-
-func (m *model) filterInstalledPackages(query string) {
-	pkgs, indices := m.computeFilterInstalledPackages(query)
-	m.filteredInstalled = pkgs
-	m.matchIndices = indices
 }
 
 // filterInstalledPackagesCmd executes fuzzy filtering asynchronously in a tea.Cmd to keep UI responsive.

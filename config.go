@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -262,54 +263,96 @@ func isPathWithinRoot(target, root string) bool {
 	return strings.HasPrefix(cleanTarget, cleanRoot+string(filepath.Separator))
 }
 
-// evalPathWithFallback resolves symlinks for path. If path does not yet exist, it resolves
-// the nearest existing ancestor and appends the missing tail. If path itself is a symlink,
-// or an existing path resolves to a different location, it returns (resolved, false, nil)
-// so callers can reject symlink escapes.
-func evalPathWithFallback(cleaned string) (string, bool, error) {
-	if fi, err := os.Lstat(cleaned); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return "", true, nil
+// validateRelComponents checks each existing path component of rel relative to root
+// using root.Lstat, rejecting symlinks (including dangling ones), traversal components,
+// and non-directory components. Non-existent trailing components are allowed.
+func validateRelComponents(root *os.Root, rel string) bool {
+	if rel == "" || rel == "." {
+		return true
+	}
+	if rel == ".." || filepath.IsAbs(rel) {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	cur := ""
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
 		}
-		resolved, err := filepath.EvalSymlinks(cleaned)
+		if part == ".." {
+			return false
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		fi, err := root.Lstat(cur)
 		if err != nil {
-			return "", false, err
+			return errors.Is(err, os.ErrNotExist)
 		}
-		return resolved, resolved != cleaned, nil
-	} else if !os.IsNotExist(err) {
-		return "", false, err
-	}
-
-	// Walk up to the nearest existing ancestor
-	cur := cleaned
-	var tail []string
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return cleaned, false, nil
-		}
-		tail = append([]string{filepath.Base(cur)}, tail...)
-		cur = parent
-		fi, err := os.Lstat(cur)
-		if err == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				return "", true, nil
-			}
-			resolvedAncestor, err := filepath.EvalSymlinks(cur)
-			if err != nil {
-				return "", false, err
-			}
-			hasSymlink := resolvedAncestor != cur
-			joined := filepath.Join(append([]string{resolvedAncestor}, tail...)...)
-			return joined, hasSymlink, nil
-		}
-		if !os.IsNotExist(err) {
-			return "", false, err
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return false
 		}
 	}
+	return true
 }
 
-// isAllowedXDGCache checks that XDG_CACHE_HOME is absolute and not overly broad.
+// validateAbsPathNoSymlinks checks each existing component of absPath relative to "/"
+// via os.OpenRoot("/"), rejecting symlinks and non-directory components.
+func validateAbsPathNoSymlinks(absPath string) bool {
+	cleaned := filepath.Clean(absPath)
+	if !filepath.IsAbs(cleaned) {
+		return false
+	}
+	fsRoot, err := os.OpenRoot("/")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = fsRoot.Close() }()
+
+	rel, err := filepath.Rel("/", cleaned)
+	if err != nil {
+		return false
+	}
+	return validateRelComponents(fsRoot, rel)
+}
+
+// validatePathWithinRoot verifies that cleanedTarget lies within allowedRoot and contains
+// no symlinks or non-directory components either in allowedRoot or in the relative subpath
+// opened via os.OpenRoot(allowedRoot). Non-existent roots or trailing components are allowed
+// when all existing ancestor/prefix components are real directories.
+func validatePathWithinRoot(cleanedTarget, allowedRoot string) (string, bool) {
+	cleanRoot := filepath.Clean(allowedRoot)
+	if !filepath.IsAbs(cleanRoot) || isBroadSystemDir(cleanRoot) {
+		return "", false
+	}
+	if !isPathWithinRoot(cleanedTarget, cleanRoot) {
+		return "", false
+	}
+	if !validateAbsPathNoSymlinks(cleanRoot) {
+		return "", false
+	}
+	rel, err := filepath.Rel(cleanRoot, cleanedTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	root, err := os.OpenRoot(cleanRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return cleanedTarget, true
+		}
+		return "", false
+	}
+	defer func() { _ = root.Close() }()
+
+	if !validateRelComponents(root, rel) {
+		return "", false
+	}
+	return cleanedTarget, true
+}
+
+// isAllowedXDGCache checks that XDG_CACHE_HOME is absolute, not overly broad, and symlink-free.
 func isAllowedXDGCache(xdgCache string) (string, bool) {
 	if xdgCache == "" {
 		return "", false
@@ -318,11 +361,10 @@ func isAllowedXDGCache(xdgCache string) (string, bool) {
 	if !filepath.IsAbs(cleanXDG) || isBroadSystemDir(cleanXDG) {
 		return "", false
 	}
-	resolved, _, err := evalPathWithFallback(cleanXDG)
-	if err != nil || isBroadSystemDir(resolved) {
+	if !validateAbsPathNoSymlinks(cleanXDG) {
 		return "", false
 	}
-	return resolved, true
+	return cleanXDG, true
 }
 
 // resolveAllowedCacheDir validates that raw is an absolute, non-symlink path within allowed cache roots.
@@ -335,19 +377,14 @@ func resolveAllowedCacheDir(raw string) (string, bool) {
 		return "", false
 	}
 
-	resolved, hasSymlink, err := evalPathWithFallback(cleaned)
-	if err != nil || hasSymlink || isBroadSystemDir(resolved) {
-		return "", false
-	}
-
 	// 1. System pacman cache root
-	if isPathWithinRoot(resolved, "/var/cache/pacman/pkg") {
+	if resolved, ok := validatePathWithinRoot(cleaned, defaultPacmanCachePath); ok {
 		return resolved, true
 	}
 
-	// 2. User XDG cache root (validated to be absolute and not overly broad)
-	if xdgResolved, ok := isAllowedXDGCache(os.Getenv("XDG_CACHE_HOME")); ok {
-		if isPathWithinRoot(resolved, xdgResolved) {
+	// 2. User XDG cache root (validated to be absolute, not overly broad, and symlink-free)
+	if xdgRoot, ok := isAllowedXDGCache(os.Getenv("XDG_CACHE_HOME")); ok {
+		if resolved, ok := validatePathWithinRoot(cleaned, xdgRoot); ok {
 			return resolved, true
 		}
 	}
@@ -355,8 +392,7 @@ func resolveAllowedCacheDir(raw string) (string, bool) {
 	// 3. User ~/.cache root
 	if home, err := os.UserHomeDir(); err == nil && home != "" && filepath.IsAbs(home) {
 		dotCache := filepath.Join(home, ".cache")
-		dotCacheResolved, _, err := evalPathWithFallback(dotCache)
-		if err == nil && !isBroadSystemDir(dotCacheResolved) && isPathWithinRoot(resolved, dotCacheResolved) {
+		if resolved, ok := validatePathWithinRoot(cleaned, dotCache); ok {
 			return resolved, true
 		}
 	}

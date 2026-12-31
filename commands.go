@@ -304,7 +304,7 @@ func executeSelectiveCleanWithRoot(m *model, packages []string, pacmanCachePath 
 	if pacmanCachePath != "" && filepath.IsAbs(cleanAllowedPacman) {
 		cleanPacman := filepath.Clean(pacmanCachePath)
 		if filepath.IsAbs(cleanPacman) {
-			if resolvedPacman, hasSymlink, err := evalPathWithFallback(cleanPacman); err == nil && !hasSymlink && resolvedPacman == cleanAllowedPacman {
+			if resolvedPacman, ok := validatePathWithinRoot(cleanPacman, cleanAllowedPacman); ok && resolvedPacman == cleanAllowedPacman {
 				if entries, err := os.ReadDir(resolvedPacman); err == nil {
 					for _, entry := range entries {
 						if entry.IsDir() || !entry.Type().IsRegular() {

@@ -332,6 +332,9 @@ func TestWave1_QuitBlockedWhileMirrorUpdating(t *testing.T) {
 	if cmd != nil {
 		t.Errorf("expected 'q' to be blocked while mirrorUpdating is true")
 	}
+	if !m.mirrorUpdating || m.mode != modeUpdate {
+		t.Errorf("expected mirrorUpdating=true and mode=%v after blocked quit, got mirrorUpdating=%v mode=%v", modeUpdate, m.mirrorUpdating, m.mode)
+	}
 }
 
 func TestWave1_ValidateConfigHardening(t *testing.T) {
@@ -372,6 +375,36 @@ func TestWave1_ValidateConfigHardening(t *testing.T) {
 	ValidateConfig(&cfg2)
 	if cfg2.Advanced.CacheDir != "" {
 		t.Errorf("expected symlink CacheDir rejected, got %q", cfg2.Advanced.CacheDir)
+	}
+
+	// Non-existent child under a symlinked parent, dangling symlink, regular file, and symlinked XDG root must all be rejected.
+	dangling := filepath.Join(tmp, "dangling")
+	if err := os.Symlink(filepath.Join(tmp, "missing-target"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	regularFile := filepath.Join(tmp, "not-a-dir")
+	if err := os.WriteFile(regularFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range []string{
+		filepath.Join(linkDir, "future-sub"),
+		dangling,
+		regularFile,
+	} {
+		c := DefaultConfig()
+		c.Advanced.CacheDir = candidate
+		ValidateConfig(&c)
+		if c.Advanced.CacheDir != "" {
+			t.Errorf("expected unsafe CacheDir %q rejected, got %q", candidate, c.Advanced.CacheDir)
+		}
+	}
+
+	t.Setenv("XDG_CACHE_HOME", linkDir)
+	cXDGLink := DefaultConfig()
+	cXDGLink.Advanced.CacheDir = filepath.Join(linkDir, "sub")
+	ValidateConfig(&cXDGLink)
+	if cXDGLink.Advanced.CacheDir != "" {
+		t.Errorf("expected CacheDir under symlinked XDG_CACHE_HOME rejected, got %q", cXDGLink.Advanced.CacheDir)
 	}
 }
 

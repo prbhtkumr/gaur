@@ -1,9 +1,34 @@
 package logging
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
+
+func TestInitLoggerRejectsSymlinkLogFile(t *testing.T) {
+	logDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "outside.log")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(logDir, fmt.Sprintf("gaur-%s.log", time.Now().Format("2006-01-02")))
+	if err := os.Symlink(target, logFile); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := InitLogger(LogLevelInfo, logDir); err == nil {
+		CloseLogger()
+		t.Fatal("expected InitLogger to reject symlink log file")
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "keep" {
+		t.Fatalf("symlink target was modified: %q, err=%v", data, err)
+	}
+}
 
 func TestConcurrentSetLevelAndLogInfo(t *testing.T) {
 	if err := InitLogger(LogLevelInfo, t.TempDir()); err != nil {

@@ -123,10 +123,6 @@ func (m *model) filterAllPackagesCmd(query string) tea.Cmd {
 	}
 }
 
-func searchAUR(c *Config, query string, r ...CommandRunner) tea.Cmd {
-	return searchAURWithContext(context.Background(), c, query, r...)
-}
-
 func searchAURWithContext(ctx context.Context, c *Config, query string, r ...CommandRunner) tea.Cmd {
 	// Snapshot config on the caller goroutine to prevent data races.
 	var cfg Config

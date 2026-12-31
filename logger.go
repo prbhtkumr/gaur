@@ -47,20 +47,32 @@ func CloseLogger() {
 	appLoggerMu.Unlock()
 }
 
-func GetLogFilePath() string          { return logging.GetLogFilePath() }
-func SetLogLevel(level LogLevel)      { logging.SetLogLevel(level) }
-func GetLogLevel() LogLevel           { return logging.GetLogLevel() }
+func GetLogFilePath() string            { return logging.GetLogFilePath() }
+func SetLogLevel(level LogLevel)        { logging.SetLogLevel(level) }
+func GetLogLevel() LogLevel             { return logging.GetLogLevel() }
 func sanitizeLogString(s string) string { return logging.SanitizeLogString(s) }
 
-func LogError(category, format string, args ...interface{})   { logging.LogError(category, format, args...) }
-func LogWarn(category, format string, args ...interface{})    { logging.LogWarn(category, format, args...) }
-func LogInfo(category, format string, args ...interface{})    { logging.LogInfo(category, format, args...) }
-func LogDebug(category, format string, args ...interface{})   { logging.LogDebug(category, format, args...) }
-func LogVerbose(category, format string, args ...interface{}) { logging.LogVerbose(category, format, args...) }
+func LogError(category, format string, args ...interface{}) {
+	logging.LogError(category, format, args...)
+}
+func LogWarn(category, format string, args ...interface{}) {
+	logging.LogWarn(category, format, args...)
+}
+func LogInfo(category, format string, args ...interface{}) {
+	logging.LogInfo(category, format, args...)
+}
+func LogDebug(category, format string, args ...interface{}) {
+	logging.LogDebug(category, format, args...)
+}
+func LogVerbose(category, format string, args ...interface{}) {
+	logging.LogVerbose(category, format, args...)
+}
 
-func LogCommand(action string, packages []string)      { logging.LogCommand(action, packages) }
+func LogCommand(action string, packages []string)        { logging.LogCommand(action, packages) }
 func LogCommandResult(action string, ok bool, err error) { logging.LogCommandResult(action, ok, err) }
-func LogCacheOperation(strategy, estimatedSize string) { logging.LogCacheOperation(strategy, estimatedSize) }
+func LogCacheOperation(strategy, estimatedSize string) {
+	logging.LogCacheOperation(strategy, estimatedSize)
+}
 
 // modeString converts a viewMode to its string representation.
 func modeString(m viewMode) string {

@@ -133,7 +133,13 @@ func InitLogger(level LogLevel, logDir string) error {
 	logFileName := fmt.Sprintf("gaur-%s.log", time.Now().Format("2006-01-02"))
 	newLogger.filePath = filepath.Join(logDir, logFileName)
 
-	file, err := os.OpenFile(newLogger.filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600) // #nosec G304 - path is validated above
+	root, err := os.OpenRoot(logDir)
+	if err != nil {
+		return fmt.Errorf("failed to open log directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	file, err := root.OpenFile(logFileName, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return fmt.Errorf("failed to open log file: %w", err)
 	}
