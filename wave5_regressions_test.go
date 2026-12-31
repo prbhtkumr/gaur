@@ -517,3 +517,95 @@ func TestWave5_ExitSettingsSyncsLoadingState(t *testing.T) {
 		t.Fatalf("expected exiting settings to restore modeInstall and sync loading=false, got mode=%v loading=%v", m.mode, m.loading)
 	}
 }
+
+func TestWave5_UpdateCheckDoesNotClearCacheFilterPending(t *testing.T) {
+	m := testModel(t, modeCacheSelective, DefaultConfig())
+	m.runner = &MockCommandRunner{
+		RunWithInputContextFunc: func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+			return []byte("0\tnew-cache\n"), nil
+		},
+	}
+	m.dashboard.AllCacheHogs = []PackageSize{{Name: "new-cache", SizeBytes: 100}}
+	m.filtered = []Package{{Name: "stale-cache", SizeBytes: 200}}
+	m.selectedIndex = 0
+	m.textInput.Focus()
+	m.textInput.SetValue("new")
+
+	filterCmd := m.performFiltering()
+	if filterCmd == nil || !m.filterPending {
+		t.Fatal("expected async filter cmd and filterPending=true in modeCacheSelective")
+	}
+
+	// Background updateCheckMsg must not clear filterPending or invalidate cache filterRequestID.
+	res, _ := m.Update(updateCheckMsg{packages: []Package{{Name: "linux", Source: "core"}}})
+	m = res.(*model)
+	if !m.filterPending {
+		t.Fatal("expected updateCheckMsg not to clear filterPending in modeCacheSelective")
+	}
+
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = res.(*model)
+	if len(m.markedPackages) != 0 {
+		t.Fatalf("expected Tab not to mark stale cache row after updateCheckMsg, got %v", m.markedPackages)
+	}
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = res.(*model)
+	if m.showConfirmation {
+		t.Fatalf("expected Enter not to confirm stale cache row after updateCheckMsg, got %v", m.confirmPackages)
+	}
+
+	// The in-flight cache filter result must still be accepted (request ID untouched).
+	res, _ = m.Update(filterCmd())
+	m = res.(*model)
+	if m.filterPending || len(m.filtered) != 1 || m.filtered[0].Name != "new-cache" {
+		t.Fatalf("expected original cache filterResultMsg to apply cleanly, pending=%v filtered=%+v", m.filterPending, m.filtered)
+	}
+}
+
+func TestWave5_UpdateCheckPrunesObsoleteMarkedUpdates(t *testing.T) {
+	t.Run("non_empty_refresh_prunes_old_mark", func(t *testing.T) {
+		m := testModel(t, modeUpdateSelective, DefaultConfig())
+		m.updatableAll = []Package{{Name: "old", Source: "extra"}}
+		m.filtered = m.updatableAll
+		m.markedPackages = map[string]bool{"old": true}
+		m.selectionPanelFocused = true
+		m.selectionPanelIndex = 0
+
+		res, _ := m.Update(updateCheckMsg{packages: []Package{{Name: "new", Source: "core"}}})
+		m = res.(*model)
+		if m.markedPackages["old"] || len(m.markedPackages) != 0 {
+			t.Fatalf("expected obsolete mark 'old' pruned, got %v", m.markedPackages)
+		}
+		if m.selectionPanelFocused {
+			t.Fatal("expected selection panel reset when all marks pruned")
+		}
+
+		res, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		m = res.(*model)
+		if !m.showConfirmation || len(m.confirmPackages) != 1 || m.confirmPackages[0] != "new" {
+			t.Fatalf("expected Enter to confirm only [new], got show=%v pkgs=%v", m.showConfirmation, m.confirmPackages)
+		}
+	})
+
+	t.Run("empty_refresh_prunes_old_mark_and_blocks_confirm", func(t *testing.T) {
+		m := testModel(t, modeUpdateSelective, DefaultConfig())
+		m.updatableAll = []Package{{Name: "old", Source: "extra"}}
+		m.filtered = m.updatableAll
+		m.markedPackages = map[string]bool{"old": true}
+		m.selectionPanelFocused = true
+		m.selectionPanelIndex = 0
+
+		res, _ := m.Update(updateCheckMsg{packages: nil})
+		m = res.(*model)
+		if len(m.markedPackages) != 0 || m.selectionPanelFocused {
+			t.Fatalf("expected marks and selection panel cleared on empty updateCheckMsg, got marked=%v focused=%v",
+				m.markedPackages, m.selectionPanelFocused)
+		}
+
+		res, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		m = res.(*model)
+		if m.showConfirmation {
+			t.Fatalf("expected Enter not to confirm anything after empty updateCheckMsg, got %v", m.confirmPackages)
+		}
+	})
+}

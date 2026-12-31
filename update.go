@@ -328,14 +328,28 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.pendingUpdates = msg.packages
 			m.updatableAll = msg.packages
-			m.filterRequestID++
-			m.filterPending = false
 			if len(msg.packages) == 0 {
 				m.statusMessage = "System is up to date"
 			} else {
 				m.statusMessage = fmt.Sprintf("%d updates available", len(msg.packages))
 			}
 			if m.mode == modeUpdateSelective {
+				m.filterRequestID++
+				m.filterPending = false
+				validUpdates := make(map[string]bool, len(msg.packages))
+				for _, pkg := range msg.packages {
+					validUpdates[pkg.Name] = true
+				}
+				for name := range m.markedPackages {
+					if !validUpdates[name] {
+						delete(m.markedPackages, name)
+					}
+				}
+				if len(m.markedPackages) == 0 {
+					m.resetSelectionPanel()
+				} else if m.selectionPanelIndex >= len(m.markedPackages) {
+					m.selectionPanelIndex = len(m.markedPackages) - 1
+				}
 				if len(m.updatableAll) == 0 {
 					m.filtered = nil
 					m.matchIndices = nil
