@@ -156,49 +156,14 @@ func (m *model) filterInstalledPackages(query string) {
 
 // filterInstalledPackagesCmd executes fuzzy filtering asynchronously in a tea.Cmd to keep UI responsive.
 func (m *model) filterInstalledPackagesCmd(query string) tea.Cmd {
-	filters, searchQuery := parseRemoveFilter(query)
-
-	candidates := make([]Package, len(m.installed))
-	copy(candidates, m.installed)
-
-	if len(filters) > 0 {
-		var filtered []Package
-		for _, pkg := range candidates {
-			match := false
-			if filters["total"] {
-				match = true
-			}
-			if filters["explicit"] && pkg.Explicit {
-				match = true
-			}
-			if filters["foreign"] && pkg.Source == "aur" {
-				match = true
-			}
-			if filters["orphan"] && pkg.Orphan {
-				match = true
-			}
-
-			if match {
-				filtered = append(filtered, pkg)
-			}
-		}
-		candidates = filtered
+	installedSnap := append([]Package(nil), m.installed...)
+	snapshot := model{
+		installed: installedSnap,
+		runner:    m.getRunner(),
 	}
 
-	runner := m.getRunner()
-
 	return func() tea.Msg {
-		if searchQuery == "" {
-			return filterResultMsg{
-				query:        query,
-				mode:         modeRemove,
-				packages:     candidates,
-				matchIndices: nil,
-			}
-		}
-
-		filtered := fuzzyFilter(candidates, searchQuery, runner)
-		matchIndices := computeAllMatchIndices(filtered, searchQuery)
+		filtered, matchIndices := snapshot.computeFilterInstalledPackages(query)
 		return filterResultMsg{
 			query:        query,
 			mode:         modeRemove,

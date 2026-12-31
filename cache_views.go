@@ -20,15 +20,15 @@ func (m *model) renderCacheMenu(helpText string, innerWidth, innerHeight int) st
 
 	selectedColor := colorGreen // default green
 	switch m.cacheMenuIndex {
-	case 0:
+	case cacheMenuSafeClean:
 		selectedColor = colorBlue
-	case 1:
+	case cacheMenuAggressive:
 		selectedColor = colorOrange
-	case 2:
+	case cacheMenuOrphaned:
 		selectedColor = colorGreen
-	case 3:
+	case cacheMenuNuke:
 		selectedColor = colorRed
-	case 4:
+	case cacheMenuSelective:
 		selectedColor = colorPurple
 	}
 
@@ -81,15 +81,6 @@ func (m *model) renderCacheMenu(helpText string, innerWidth, innerHeight int) st
 		}
 	}
 
-	menuBox := lipgloss.NewStyle().
-		Width(max(0, menuWidth-2)).
-		Height(max(0, menuHeight-4)).
-		Border(m.getBorderStyle()).
-		BorderForeground(selectedColor).
-		Padding(1, 2).
-		Render(truncateHeight(menuContent.String(), max(0, menuHeight-4)))
-
-	// Overlay menu onto dashboard
 	footerHeight := 0
 	var footerLine string
 	if helpText != "" {
@@ -97,7 +88,19 @@ func (m *model) renderCacheMenu(helpText string, innerWidth, innerHeight int) st
 		footerLine = renderCenteredFooter(helpText, innerWidth)
 	}
 
-	mainContent := lipgloss.Place(innerWidth, innerHeight-footerHeight, lipgloss.Center, lipgloss.Center, menuBox, lipgloss.WithWhitespaceChars(" "), lipgloss.WithWhitespaceForeground(currentTheme.ScrollbarTrack))
+	mainContent := m.renderCenteredModal(innerWidth, innerHeight-footerHeight, truncateHeight(menuContent.String(), max(0, menuHeight-4)), modalOptions{
+		width:       menuWidth - 2,
+		height:      menuHeight - 4,
+		borderColor: selectedColor,
+		align:       lipgloss.Left,
+		paddingV:    1,
+		paddingH:    2,
+		place:       true,
+		placeOpts: []lipgloss.WhitespaceOption{
+			lipgloss.WithWhitespaceChars(" "),
+			lipgloss.WithWhitespaceForeground(currentTheme.ScrollbarTrack),
+		},
+	})
 
 	return SafeJoinVertical(innerWidth, innerHeight, "", []string{mainContent}, footerLine)
 }

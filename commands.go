@@ -229,14 +229,10 @@ func executeCleanCache(m *model, op confirmationType, keep int, removed bool) te
 
 // matchesSelectedPackageArchive checks whether filename is a package archive whose base name is in toDelete.
 func matchesSelectedPackageArchive(name string, toDelete map[string]bool) bool {
-	if !strings.HasSuffix(name, ".pkg.tar.zst") && !strings.HasSuffix(name, ".pkg.tar.xz") {
+	baseName, ok := parseCacheTarballName(name)
+	if !ok {
 		return false
 	}
-	parts := strings.Split(name, "-")
-	if len(parts) <= 3 {
-		return false
-	}
-	baseName := strings.Join(parts[:len(parts)-3], "-")
 	return toDelete[baseName]
 }
 

@@ -57,7 +57,9 @@ func getModeColors() map[viewMode]lipgloss.Color {
 		modeUpdate:          currentTheme.UpdateColor,
 		modeUpdateSelective: currentTheme.UpdateColor,
 		modeRemove:          currentTheme.RemoveColor,
+		modeCacheMenu:       currentTheme.CacheColor,
 		modeCacheSelective:  currentTheme.CacheColor,
+		modeSettings:        currentTheme.SelectedColor,
 	}
 }
 

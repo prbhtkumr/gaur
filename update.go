@@ -435,10 +435,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// If we are in selective cache mode, we need to update our list from the fresh dashboard data
 		if m.mode == modeCacheSelective {
-			m.filtered = make([]Package, len(m.dashboard.AllCacheHogs))
-			for i, h := range m.dashboard.AllCacheHogs {
-				m.filtered[i] = Package{Name: h.Name, Size: h.Size, SizeBytes: h.SizeBytes}
-			}
+			m.filtered = cacheHogsToPackages(m.dashboard.AllCacheHogs)
 			// Re-apply search filter if there was one
 			if m.textInput.Value() != "" {
 				m.filtered = fuzzyFilter(m.filtered, m.textInput.Value(), m.getRunner())
@@ -525,13 +522,13 @@ func (m *model) handleNavigation(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.cacheMenuIndex--
 			}
 		case "down", "j":
-			if m.cacheMenuIndex < 4 {
+			if m.cacheMenuIndex < cacheMenuItemCount-1 {
 				m.cacheMenuIndex++
 			}
 		case "pgup":
 			m.cacheMenuIndex = 0
 		case "pgdown":
-			m.cacheMenuIndex = 4
+			m.cacheMenuIndex = cacheMenuItemCount - 1
 		}
 		return m, nil
 	}
@@ -666,7 +663,7 @@ func (m *model) handleActionTrigger() (tea.Model, tea.Cmd) {
 		}
 	case modeCacheMenu:
 		switch m.cacheMenuIndex {
-		case 4:
+		case cacheMenuSelective:
 			m.mode = modeCacheSelective
 			m.selectedIndex = 0
 			m.textInput.SetValue("")
@@ -675,10 +672,7 @@ func (m *model) handleActionTrigger() (tea.Model, tea.Cmd) {
 			m.detailsForPackage = ""
 			m.detailsScrollOffset = 0
 			m.resetState()
-			m.filtered = make([]Package, len(m.dashboard.AllCacheHogs))
-			for i, h := range m.dashboard.AllCacheHogs {
-				m.filtered[i] = Package{Name: h.Name, Size: h.Size, SizeBytes: h.SizeBytes}
-			}
+			m.filtered = cacheHogsToPackages(m.dashboard.AllCacheHogs)
 		default:
 			m.showConfirmation = true
 			types := []confirmationType{confirmCleanKeep3, confirmCleanKeep1, confirmCleanRemoved, confirmCleanNuke}
@@ -892,11 +886,7 @@ func (m *model) performFiltering() tea.Cmd {
 		}
 	}
 	if m.mode == modeCacheSelective {
-		// Convert AllCacheHogs to Package slice for fuzzyFilter
-		var allPkgs []Package
-		for _, h := range m.dashboard.AllCacheHogs {
-			allPkgs = append(allPkgs, Package{Name: h.Name, Size: h.Size, SizeBytes: h.SizeBytes})
-		}
+		allPkgs := cacheHogsToPackages(m.dashboard.AllCacheHogs)
 		if query == "" {
 			m.filtered = allPkgs
 			m.matchIndices = nil
@@ -1058,7 +1048,7 @@ func (m *model) handleMirrorOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case msg.String() == "down" || msg.String() == "j":
-		if m.mirrorSelectedItem < mirrorItemProtocol {
+		if m.mirrorSelectedItem < mirrorItemCount-1 {
 			m.mirrorSelectedItem++
 		}
 

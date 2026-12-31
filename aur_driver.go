@@ -85,6 +85,54 @@ func cleanSearchArgs(args []string) []string {
 	return clean
 }
 
+// buildHelperCommand builds command-line arguments for pacman-compatible AUR helpers.
+func buildHelperCommand(binary, action, flags string, args ...string) []string {
+	var cmd []string
+	switch action {
+	case "install":
+		cmd = []string{binary, "-S"}
+		if flags != "" {
+			cmd = append(cmd, TokenizeFlags(flags)...)
+		}
+		if len(args) > 0 {
+			cmd = append(cmd, "--")
+		}
+	case "remove":
+		cmd = []string{binary}
+		if flags != "" {
+			cmd = append(cmd, TokenizeFlags(flags)...)
+		} else {
+			cmd = append(cmd, "-Rns")
+		}
+		if len(args) > 0 {
+			cmd = append(cmd, "--")
+		}
+	case "update":
+		cmd = []string{binary, "-Qu"}
+	case "search":
+		cmd = []string{binary, "-Ss", "-a"}
+		clean := cleanSearchArgs(args)
+		if len(clean) > 0 {
+			cmd = append(cmd, "--")
+		}
+		return append(cmd, clean...)
+	case "dash":
+		cmd = []string{binary, "-Si"}
+		if len(args) > 0 {
+			cmd = append(cmd, "--")
+		}
+	case "check-updates":
+		cmd = []string{binary, "-Qu"}
+	case "sync":
+		cmd = []string{binary, "-Sy"}
+	case "full-update":
+		cmd = []string{binary, "-Syu"}
+	default:
+		cmd = []string{binary}
+	}
+	return append(cmd, args...)
+}
+
 // ----------------------------------------------------------------------------
 // Paru Driver
 // ----------------------------------------------------------------------------
@@ -115,50 +163,7 @@ func (p ParuDriver) ResolveBaseCacheDir(userCacheDir, customDir string) string {
 }
 
 func (p ParuDriver) BuildCommand(action string, flags string, args ...string) []string {
-	var cmd []string
-	switch action {
-	case "install":
-		cmd = []string{"paru", "-S"}
-		if flags != "" {
-			cmd = append(cmd, TokenizeFlags(flags)...)
-		}
-		if len(args) > 0 {
-			cmd = append(cmd, "--")
-		}
-	case "remove":
-		cmd = []string{"paru"}
-		if flags != "" {
-			cmd = append(cmd, TokenizeFlags(flags)...)
-		} else {
-			cmd = append(cmd, "-Rns")
-		}
-		if len(args) > 0 {
-			cmd = append(cmd, "--")
-		}
-	case "update":
-		cmd = []string{"paru", "-Qu"}
-	case "search":
-		cmd = []string{"paru", "-Ss", "-a"}
-		clean := cleanSearchArgs(args)
-		if len(clean) > 0 {
-			cmd = append(cmd, "--")
-		}
-		return append(cmd, clean...)
-	case "dash":
-		cmd = []string{"paru", "-Si"}
-		if len(args) > 0 {
-			cmd = append(cmd, "--")
-		}
-	case "check-updates":
-		cmd = []string{"paru", "-Qu"}
-	case "sync":
-		cmd = []string{"paru", "-Sy"}
-	case "full-update":
-		cmd = []string{"paru", "-Syu"}
-	default:
-		cmd = []string{"paru"}
-	}
-	return append(cmd, args...)
+	return buildHelperCommand("paru", action, flags, args...)
 }
 
 // ----------------------------------------------------------------------------
@@ -191,48 +196,5 @@ func (y YayDriver) ResolveBaseCacheDir(userCacheDir, customDir string) string {
 }
 
 func (y YayDriver) BuildCommand(action string, flags string, args ...string) []string {
-	var cmd []string
-	switch action {
-	case "install":
-		cmd = []string{"yay", "-S"}
-		if flags != "" {
-			cmd = append(cmd, TokenizeFlags(flags)...)
-		}
-		if len(args) > 0 {
-			cmd = append(cmd, "--")
-		}
-	case "remove":
-		cmd = []string{"yay"}
-		if flags != "" {
-			cmd = append(cmd, TokenizeFlags(flags)...)
-		} else {
-			cmd = append(cmd, "-Rns")
-		}
-		if len(args) > 0 {
-			cmd = append(cmd, "--")
-		}
-	case "update":
-		cmd = []string{"yay", "-Qu"}
-	case "search":
-		cmd = []string{"yay", "-Ss", "-a"}
-		clean := cleanSearchArgs(args)
-		if len(clean) > 0 {
-			cmd = append(cmd, "--")
-		}
-		return append(cmd, clean...)
-	case "dash":
-		cmd = []string{"yay", "-Si"}
-		if len(args) > 0 {
-			cmd = append(cmd, "--")
-		}
-	case "check-updates":
-		cmd = []string{"yay", "-Qu"}
-	case "sync":
-		cmd = []string{"yay", "-Sy"}
-	case "full-update":
-		cmd = []string{"yay", "-Syu"}
-	default:
-		cmd = []string{"yay"}
-	}
-	return append(cmd, args...)
+	return buildHelperCommand("yay", action, flags, args...)
 }

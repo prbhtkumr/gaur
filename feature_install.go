@@ -102,48 +102,16 @@ func (m *model) filterAllPackages(query string) {
 
 // filterAllPackagesCmd executes fuzzy filtering asynchronously in a tea.Cmd to keep UI responsive.
 func (m *model) filterAllPackagesCmd(query string) tea.Cmd {
-	repoFilters, searchQuery := parseRepoFilter(query)
-	shouldIncludeAUR := len(repoFilters) == 0 || repoFilters["aur"]
-
-	allPackages := make([]Package, 0, len(m.repoPackages)+len(m.aurPackages))
-	allPackages = append(allPackages, m.repoPackages...)
-	if shouldIncludeAUR {
-		allPackages = append(allPackages, m.aurPackages...)
+	repoSnap := append([]Package(nil), m.repoPackages...)
+	aurSnap := append([]Package(nil), m.aurPackages...)
+	snapshot := model{
+		repoPackages: repoSnap,
+		aurPackages:  aurSnap,
+		runner:       m.getRunner(),
 	}
-
-	if len(repoFilters) > 0 {
-		var filtered []Package
-		for _, pkg := range allPackages {
-			if repoFilters[pkg.Source] {
-				filtered = append(filtered, pkg)
-			}
-		}
-		allPackages = filtered
-	}
-
-	runner := m.getRunner()
 
 	return func() tea.Msg {
-		if len(allPackages) == 0 {
-			return filterResultMsg{
-				query:        query,
-				mode:         modeInstall,
-				packages:     []Package{},
-				matchIndices: nil,
-			}
-		}
-
-		if searchQuery == "" {
-			return filterResultMsg{
-				query:        query,
-				mode:         modeInstall,
-				packages:     allPackages,
-				matchIndices: nil,
-			}
-		}
-
-		filtered := fuzzyFilter(allPackages, searchQuery, runner)
-		matchIndices := computeAllMatchIndices(filtered, searchQuery)
+		filtered, matchIndices := snapshot.computeFilterAllPackages(query)
 		return filterResultMsg{
 			query:        query,
 			mode:         modeInstall,

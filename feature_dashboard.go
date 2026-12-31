@@ -66,13 +66,14 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 
 		var wg sync.WaitGroup
 
-		var installedNamesMu sync.Mutex
+		installedReady := make(chan struct{})
 		installedNames := make(map[string]bool)
 
 		// Total Packages
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer close(installedReady)
 			args := BuildAURCommand(c, "query-all", "-Qq") // Using a generic query
 			out, err := activeRunner.RunContext(ctx, args[0], args[1:]...)
 			if err == nil {
@@ -81,13 +82,11 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 				data.TotalPackages = len(lines)
 				dataMu.Unlock()
 
-				installedNamesMu.Lock()
 				for _, line := range lines {
 					if name := strings.TrimSpace(line); name != "" {
 						installedNames[name] = true
 					}
 				}
-				installedNamesMu.Unlock()
 			} else {
 				addErr("total packages", err)
 			}
@@ -230,13 +229,9 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 				size := info.Size()
 				pacmanSize += size
 
-				name := entry.Name()
-				if strings.HasSuffix(name, ".pkg.tar.zst") || strings.HasSuffix(name, ".pkg.tar.xz") {
-					parts := strings.Split(name, "-")
-					if len(parts) > 3 {
-						baseName := sanitizeUntrusted(strings.Join(parts[:len(parts)-3], "-"))
-						pacmanHogs[baseName] += size
-					}
+				if rawName, ok := parseCacheTarballName(entry.Name()); ok {
+					baseName := sanitizeUntrusted(rawName)
+					pacmanHogs[baseName] += size
 				}
 				return nil
 			})
@@ -250,12 +245,9 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 			cacheDir, _ := os.UserCacheDir()
 			aurBase := driver.ResolveBaseCacheDir(cacheDir, c.Advanced.CacheDir)
 
-			// Fetch installed list locally for this goroutine to avoid complex sync
-			installed := make(map[string]bool)
-			args := BuildAURCommand(c, "query-all", "-Qq")
-			if out, err := activeRunner.RunContext(ctx, args[0], args[1:]...); err == nil {
-				installed = parsePackageNameSet(out)
-			}
+			// Reuse installedNames populated by the Total Packages goroutine.
+			<-installedReady
+			installed := installedNames
 
 			type aurCacheFile struct {
 				path    string
@@ -268,20 +260,17 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 				if err != nil || d.IsDir() {
 					return nil
 				}
-				name := d.Name()
-				if !strings.HasSuffix(name, ".pkg.tar.zst") && !strings.HasSuffix(name, ".pkg.tar.xz") {
+				rawName, ok := parseCacheTarballName(d.Name())
+				if !ok {
 					return nil
 				}
-				parts := strings.Split(name, "-")
-				if len(parts) > 3 {
-					baseName := sanitizeUntrusted(strings.Join(parts[:len(parts)-3], "-"))
-					if info, err := d.Info(); err == nil {
-						aurFiles[baseName] = append(aurFiles[baseName], aurCacheFile{
-							path:    path,
-							size:    info.Size(),
-							modTime: info.ModTime(),
-						})
-					}
+				baseName := sanitizeUntrusted(rawName)
+				if info, err := d.Info(); err == nil {
+					aurFiles[baseName] = append(aurFiles[baseName], aurCacheFile{
+						path:    path,
+						size:    info.Size(),
+						modTime: info.ModTime(),
+					})
 				}
 				return nil
 			})

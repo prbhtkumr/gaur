@@ -157,12 +157,6 @@ func (m *model) renderSettings(innerWidth, innerHeight int) string {
 		overlayWidth = innerWidth - 4
 	}
 
-	style := lipgloss.NewStyle().
-		BorderStyle(m.getBorderStyle()).
-		BorderForeground(currentTheme.SelectedColor).
-		Padding(1, 2).
-		Width(overlayWidth)
-
 	var content strings.Builder
 
 	titleStyle := lipgloss.NewStyle().
@@ -177,31 +171,7 @@ func (m *model) renderSettings(innerWidth, innerHeight int) string {
 
 	for i, item := range m.settingsItems {
 		isFocused := i == m.settingsIndex
-
-		labelStyle := lipgloss.NewStyle().Width(20).Foreground(currentTheme.TextColor)
-		if isFocused {
-			labelStyle = labelStyle.Foreground(currentTheme.SelectedColor).Bold(true)
-		}
-
-		label := labelStyle.Render(item.Label)
-
-		val := item.Options[item.ActiveIndex]
-
-		leftArrow := "  "
-		rightArrow := "  "
-		if isFocused {
-			leftArrow = lipgloss.NewStyle().Foreground(currentTheme.SelectedColor).Render("< ")
-			rightArrow = lipgloss.NewStyle().Foreground(currentTheme.SelectedColor).Render(" >")
-		}
-
-		valStyle := lipgloss.NewStyle().Foreground(currentTheme.TextColor)
-		if isFocused {
-			valStyle = valStyle.Foreground(currentTheme.SelectedColor).Bold(true)
-		}
-
-		carousel := fmt.Sprintf("%s%s%s", leftArrow, valStyle.Render(fmt.Sprintf(" %s ", val)), rightArrow)
-
-		row := fmt.Sprintf("%s %s", label, carousel)
+		row := renderCarouselOptionRow(item.Label, 20, item.Options[item.ActiveIndex], isFocused, currentTheme.SelectedColor, false, true)
 
 		var renderedRow string
 		if isFocused {
@@ -238,6 +208,11 @@ func (m *model) renderSettings(innerWidth, innerHeight int) string {
 	centeredHints := lipgloss.NewStyle().Width(overlayWidth - 4).Align(lipgloss.Center).Render(hints)
 	content.WriteString(centeredHints)
 
-	dialog := style.Render(content.String())
-	return dialog
+	return m.renderCenteredModal(innerWidth, innerHeight, content.String(), modalOptions{
+		width:       overlayWidth,
+		borderColor: currentTheme.SelectedColor,
+		align:       lipgloss.Left,
+		paddingV:    1,
+		paddingH:    2,
+	})
 }

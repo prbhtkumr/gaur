@@ -233,6 +233,16 @@ const (
 	minSearchQueryLen = 2
 )
 
+// Cache menu item indices
+const (
+	cacheMenuSafeClean = iota
+	cacheMenuAggressive
+	cacheMenuOrphaned
+	cacheMenuNuke
+	cacheMenuSelective
+	cacheMenuItemCount
+)
+
 // Package represents a package with its source and name
 type Package struct {
 	Source      string // core, extra, multilib, aur
