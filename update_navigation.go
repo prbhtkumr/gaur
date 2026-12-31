@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -457,6 +458,25 @@ func (m *model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	return m.handleNavigation(fake)
 }
 
+func setTextInputWidth(ti *textinput.Model, newWidth int) {
+	if newWidth < 1 {
+		newWidth = 1
+	}
+	if ti.Width == newWidth {
+		return
+	}
+	pos := ti.Position()
+	valLen := len([]rune(ti.Value()))
+	ti.Width = newWidth
+	// Bubbles textinput does not recompute offset/offsetRight when Width changes.
+	// Re-anchor from the end then restore pos so both end-of-line and mid-line
+	// cursors fit within the new viewport width.
+	if valLen > 0 && pos < valLen {
+		ti.SetCursor(valLen)
+	}
+	ti.SetCursor(pos)
+}
+
 func (m *model) recalculateTextInputWidth() {
 	if m.mode == modeInstall {
 		// Leave room for hints "c: e: m: a:" (11 chars) + padding (3 chars)
@@ -466,11 +486,11 @@ func (m *model) recalculateTextInputWidth() {
 			_, _, inputPaneWidth := m.installFilterHints(availableWidth, nil)
 			promptWidth := lipgloss.Width(m.textInput.Prompt)
 			hintAwareWidth := max(20, inputPaneWidth-promptWidth-1)
-			m.textInput.Width = min(baseWidth, hintAwareWidth)
+			setTextInputWidth(&m.textInput, min(baseWidth, hintAwareWidth))
 			return
 		}
-		m.textInput.Width = baseWidth
+		setTextInputWidth(&m.textInput, baseWidth)
 	} else {
-		m.textInput.Width = max(20, m.width-6)
+		setTextInputWidth(&m.textInput, max(20, m.width-6))
 	}
 }

@@ -72,17 +72,31 @@ func TestReadRecentPacmanInstalls_BlockBoundaryAndEarlyStop(t *testing.T) {
 	for i := 0; i < 4000; i++ {
 		fmt.Fprintf(&b, "[2025-01-01T00:00:00+0000] [ALPM] installed old-pkg-%04d (1.0-1)\n", i)
 	}
-	// Place one line spanning cleanly across the last block boundary.
-	targetPrefix := "[2026-05-01T12:34:56+0000] [ALPM] installed boundary-pkg (1.0-1)\n"
-	padLen := pacmanLogBlockSize - len(targetPrefix) + 12
-	b.WriteString(strings.Repeat("#", padLen))
-	b.WriteByte('\n')
-	b.WriteString(targetPrefix)
+	// Put padding and 4 newer installs AFTER targetLine so targetLine strictly
+	// straddles the boundary at totalSize - pacmanLogBlockSize.
+	var tail strings.Builder
 	for i := 1; i <= 4; i++ {
-		fmt.Fprintf(&b, "[2026-05-01T13:0%d:00+0000] [ALPM] installed recent-%d (1.0-1)\n", i, i)
+		fmt.Fprintf(&tail, "[2026-05-01T13:0%d:00+0000] [ALPM] installed recent-%d (1.0-1)\n", i, i)
+	}
+	targetLine := "[2026-05-01T12:34:56+0000] [ALPM] installed boundary-pkg (1.0-1)\n"
+	tailPad := pacmanLogBlockSize - tail.Len() - 1 - len(targetLine)/2
+	if tailPad <= 0 {
+		t.Fatalf("unexpected tailPad %d", tailPad)
+	}
+	targetStart := int64(b.Len())
+	b.WriteString(targetLine)
+	targetEnd := int64(b.Len())
+	b.WriteString(strings.Repeat("#", tailPad))
+	b.WriteByte('\n')
+	b.WriteString(tail.String())
+
+	data := []byte(b.String())
+	boundary := int64(len(data)) - pacmanLogBlockSize
+	if !(targetStart < boundary && boundary < targetEnd) {
+		t.Fatalf("target line [%d, %d) does not straddle block boundary %d", targetStart, targetEnd, boundary)
 	}
 
-	cr := &countingReaderAt{data: []byte(b.String())}
+	cr := &countingReaderAt{data: data}
 	got, err := readRecentPacmanInstalls(t.Context(), cr, int64(len(cr.data)), 5)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -93,8 +107,8 @@ func TestReadRecentPacmanInstalls_BlockBoundaryAndEarlyStop(t *testing.T) {
 	if got[0].Name != "recent-4" || got[4].Name != "boundary-pkg" {
 		t.Fatalf("unexpected entries across block boundary: %+v", got)
 	}
-	if cr.reads.Load() > 2 {
-		t.Fatalf("expected early stop within 2 block reads, performed %d reads (%d bytes of %d)", cr.reads.Load(), cr.bytes.Load(), len(cr.data))
+	if cr.reads.Load() != 2 {
+		t.Fatalf("expected exactly 2 block reads to stitch boundary line and stop early, performed %d reads (%d bytes of %d)", cr.reads.Load(), cr.bytes.Load(), len(cr.data))
 	}
 	if cr.bytes.Load() >= int64(len(cr.data)) {
 		t.Fatalf("expected bounded reverse read, read entire file (%d/%d)", cr.bytes.Load(), len(cr.data))
@@ -311,4 +325,120 @@ func TestInstallDynamicRepoHints(t *testing.T) {
 	if strings.Contains(reloadedView, "repo:") {
 		t.Fatalf("stale repo: hint still rendered after reload")
 	}
+}
+
+func TestDashboardRepoLegendFallbackAt60Cols(t *testing.T) {
+	m := testModel(t, modeDashboard, DefaultConfig())
+	m.width = 60
+	m.height = 30
+	m.loading = false
+	m.dashboard = DashboardData{
+		TotalPackages:   1000,
+		ForeignPackages: 30,
+		RepoDistribution: map[string]int{
+			"core":        100,
+			"extra":       800,
+			"multilib":    50,
+			"chaotic-aur": 20,
+		},
+	}
+
+	view := stripSGR(m.renderDashboard("help", m.width, m.height))
+	if strings.Contains(view, "chaotic-") || strings.Contains(view, "chaotic-aur") {
+		t.Fatalf("expected chaotic-aur to fall back to Other without wrapping at 60 cols, got:\n%s", view)
+	}
+
+	var labelLine, countLine string
+	lines := strings.Split(view, "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "Core") && strings.Contains(line, "Extra") && strings.Contains(line, "Multilib") && strings.Contains(line, "Foreign") && strings.Contains(line, "Other") {
+			labelLine = line
+			if i+1 < len(lines) {
+				countLine = lines[i+1]
+			}
+			break
+		}
+	}
+	if labelLine == "" || countLine == "" {
+		t.Fatalf("expected aligned Core/Extra/Multilib/Foreign/Other legend lines at 60 cols, got:\n%s", view)
+	}
+	for _, wantCount := range []string{"100", "800", "50", "30", "20"} {
+		if !strings.Contains(countLine, wantCount) {
+			t.Errorf("legend count line missing %q: %q", wantCount, countLine)
+		}
+	}
+	for _, pair := range []struct {
+		label string
+		count string
+	}{
+		{"Core", "100"},
+		{"Extra", "800"},
+		{"Multilib", "50"},
+		{"Foreign", "30"},
+		{"Other", "20"},
+	} {
+		li := strings.Index(labelLine, pair.label)
+		ci := strings.Index(countLine, pair.count)
+		labelCenter := li + len(pair.label)/2
+		countCenter := ci + len(pair.count)/2
+		if diff := labelCenter - countCenter; diff < -1 || diff > 1 {
+			t.Errorf("legend column %s/%s misaligned: label=%q count=%q", pair.label, pair.count, labelLine, countLine)
+		}
+	}
+}
+
+func TestInstallQueryTailVisibleOnResizeAndRepoReload(t *testing.T) {
+	const query = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaTAIL" // 55 chars
+	if len(query) != 55 {
+		t.Fatalf("test query length = %d, want 55", len(query))
+	}
+
+	t.Run("resize 120 to 80", func(t *testing.T) {
+		m := testModel(t, modeInstall, DefaultConfig())
+		m.loading = false
+		m.textInput.Focus()
+		m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+		m.Update(repoPackagesMsg{
+			packages: []Package{{Source: "chaotic-aur", Name: "demo"}},
+		})
+		m.textInput.SetValue(query)
+
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		view := stripSGR(m.View())
+		if !strings.Contains(view, "TAIL") {
+			t.Fatalf("query suffix TAIL hidden after resize 120->80:\n%s", view)
+		}
+		if !strings.Contains(view, "c: e: m: a: repo:chaotic-aur:") {
+			t.Fatalf("expected complete repo:chaotic-aur: hint at 80 cols:\n%s", view)
+		}
+		for i, line := range strings.Split(view, "\n") {
+			if lipgloss.Width(line) != 80 {
+				t.Fatalf("line %d width = %d, want 80", i, lipgloss.Width(line))
+			}
+		}
+	})
+
+	t.Run("repoPackagesMsg reload at 80", func(t *testing.T) {
+		m := testModel(t, modeInstall, DefaultConfig())
+		m.loading = false
+		m.textInput.Focus()
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		m.textInput.SetValue(query)
+
+		m.Update(repoPackagesMsg{
+			packages: []Package{{Source: "chaotic-aur", Name: "demo"}},
+		})
+		view := stripSGR(m.View())
+		if !strings.Contains(view, "TAIL") {
+			t.Fatalf("query suffix TAIL hidden after repoPackagesMsg reload at 80:\n%s", view)
+		}
+		if !strings.Contains(view, "c: e: m: a: repo:chaotic-aur:") {
+			t.Fatalf("expected complete repo:chaotic-aur: hint at 80 cols:\n%s", view)
+		}
+		for i, line := range strings.Split(view, "\n") {
+			if lipgloss.Width(line) != 80 {
+				t.Fatalf("line %d width = %d, want 80", i, lipgloss.Width(line))
+			}
+		}
+	})
 }

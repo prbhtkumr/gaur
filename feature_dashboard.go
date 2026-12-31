@@ -843,10 +843,11 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 	}
 
 	barStartCol := 0
-	availableBarWidth := safeWidth
-	if availableBarWidth < 20 {
-		availableBarWidth = 20
+	repoContentWidth := innerWidth - 6
+	if repoContentWidth < 1 {
+		repoContentWidth = 1
 	}
+	availableBarWidth := repoContentWidth
 
 	renderBarLine := func(bar string, suffix string) string {
 		if suffix == "" {

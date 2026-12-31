@@ -500,7 +500,7 @@ func (m *model) renderPackageListLayout(innerWidth, innerHeight int, activeColor
 				promptWidth := lipgloss.Width(ti.Prompt)
 				safeWidth := max(1, inputPaneWidth-promptWidth-1)
 				if ti.Width > safeWidth {
-					ti.Width = safeWidth
+					setTextInputWidth(&ti, safeWidth)
 				}
 				tiView = ti.View()
 				if lipgloss.Width(tiView) > inputPaneWidth {
