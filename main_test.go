@@ -420,45 +420,6 @@ core/linux 6.5.3-1 [+12] [-]
 	}
 }
 
-// TestGetThemeByName tests theme lookup
-func TestGetThemeByName(t *testing.T) {
-	tl := newTestThemeLoader()
-
-	tests := []struct {
-		name   string
-		input  string
-		wantOK bool
-	}{
-		{"exact match", "Catppuccin Mocha", true},
-		{"lowercase", "catppuccin mocha", true},
-		{"hyphens", "catppuccin-mocha", true},
-		{"unknown", "Nonexistent Theme", false},
-		{"partial", "cat", false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, ok := tl.GetThemeByConfigName(tt.input)
-			if ok != tt.wantOK {
-				t.Errorf("GetThemeByConfigName(%q) returned ok=%v, want %v", tt.input, ok, tt.wantOK)
-			}
-		})
-	}
-}
-
-// TestListThemes tests theme listing
-func TestListThemes(t *testing.T) {
-	tl := newTestThemeLoader()
-	themes := tl.ListThemes()
-	if len(themes) == 0 {
-		t.Fatal("ListThemes returned empty list")
-	}
-
-	if len(themes) < 1 {
-		t.Logf("Expected at least 1 theme, got %d. Themes: %v", len(themes), themes)
-	}
-}
-
 // Helper function to compare maps
 func mapsEqual(a, b map[string]bool) bool {
 	if len(a) != len(b) {

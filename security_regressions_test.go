@@ -12,48 +12,57 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/muesli/termenv"
 )
 
 // S-01 (a): the renderer may emit styling, but nothing else — no OSC, no
 // cursor movement, no erase-screen, no private modes, from any data source.
 func TestSecurity_S01_ViewEmitsOnlySgrSequences(t *testing.T) {
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(termenv.Ascii)
-
-	m := testModel(t, modeInstall, DefaultConfig())
-	m.width, m.height = 100, 40
-	m.loading = false
-
-	// 1) benign view must be clean (guards against the test passing trivially)
-	if i := strings.IndexByte(stripSGR(m.View()), 0x1b); i >= 0 {
-		t.Fatalf("benign View() has non-SGR escape: %q", m.View()[i:i+24])
-	}
-
-	// 2) hostile external data must not survive into the rendered frame
+	useTrueColor(t)
 	payload := "desc \x1b]0;GAUR_PWNED_TITLE\x07\x1b[38;2;255;0;77mGAUR_PWNED_TEXT\x1b[2J\x1b[H end"
-	m.packageDetails = payload
-	m.searchStatus = payload
-	m.errorMessage = payload
-	m.errorDetails = payload
-	m.showErrorOverlay = true
-	m.confirmPackages = []string{"pkg\x1b[2J"}
-
-	view := m.View()
-	clean := stripSGR(view)
-	if i := strings.IndexByte(clean, 0x1b); i >= 0 {
-		t.Errorf("S-01: hostile escape reached View() at %d: %q", i, clean[i:i+30])
-	}
-	// Only the *escape* may disappear — the description text itself must still
-	// render (otherwise the fix would hide content rather than sanitise it).
-	for _, marker := range []string{"\x1b]0;GAUR_PWNED_TITLE", "\x1b[2J", "\x1b[38;2;255;0;77m"} {
-		if strings.Contains(view, marker) {
-			t.Errorf("S-01: payload escape %q present in View()", marker)
-		}
-	}
-	if !strings.Contains(view, "GAUR_PWNED_TEXT") || !strings.Contains(view, "end") {
-		t.Errorf("S-01: legitimate description text disappeared from View()")
+	for _, tc := range []struct {
+		name  string
+		mode  viewMode
+		setup func(*model)
+	}{
+		{"install details", modeInstall, func(m *model) {
+			m.filtered = []Package{{Source: "extra", Name: "vim"}}
+			m.packageDetails = payload
+		}},
+		{"remove details", modeRemove, func(m *model) {
+			m.filteredInstalled = []Package{{Source: "extra", Name: "vim"}}
+			m.packageDetails = payload
+		}},
+		{"search status", modeInstall, func(m *model) { m.Update(aurSearchMsg{query: "vim", err: errors.New(payload)}) }},
+		{"error overlay", modeUpdate, func(m *model) {
+			m.showErrorOverlay = true
+			m.errorMessage = payload
+			m.errorDetails = payload
+		}},
+		{"confirmation", modeInstall, func(m *model) {
+			m.showConfirmation = true
+			m.confirmType = confirmInstall
+			m.confirmPackages = []string{payload}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testModel(t, tc.mode, DefaultConfig())
+			m.width, m.height, m.loading = 120, 40, false
+			m.loadingDetails = false
+			if view := m.View(); strings.Contains(stripSGR(view), "\x1b") {
+				t.Fatalf("non-SGR escape in benign view: %q", view)
+			}
+			m.textInput.SetValue("vim")
+			m.lastAURQuery = "vim"
+			tc.setup(m)
+			view := m.View()
+			clean := stripSGR(view)
+			if strings.ContainsAny(clean, "\x1b\x07") || strings.Contains(view, "\x1b[38;2;255;0;77m") {
+				t.Errorf("payload escape in view: %q", view)
+			}
+			if !strings.Contains(clean, "GAUR_PWNED_TEXT") || !strings.Contains(clean, "end") {
+				t.Errorf("missing payload text: %s", clean)
+			}
+		})
 	}
 }
 
@@ -363,6 +372,10 @@ func TestSecurity_S08_SelectiveCleanFlagsAndPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	outside := filepath.Join(pacmanCache, "testpkg-1.0-1-x86_64.pkg.tar.zst")
+	if err := os.WriteFile(outside, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	pkgFile := filepath.Join(aurCache, "testpkg-1.0-1-x86_64.pkg.tar.zst")
 	if err := os.WriteFile(pkgFile, []byte("pkg content"), 0o644); err != nil {
 		t.Fatal(err)
@@ -389,7 +402,10 @@ func TestSecurity_S08_SelectiveCleanFlagsAndPrefix(t *testing.T) {
 		t.Fatalf("expected clean execCompleteMsg, got %T %+v", msg, msg)
 	}
 
-	if interactiveCalled {
+	if data, err := os.ReadFile(outside); err != nil || string(data) != "keep" {
+		t.Errorf("out-of-root archive changed: %q, %v", data, err)
+	}
+	if interactiveCalled || len(mock.CapturedCalls()) != 0 {
 		t.Errorf("expected AUR-only cleanup not to invoke Interactive/sudo/rm")
 	}
 	if _, err := os.Lstat(pkgFile); !os.IsNotExist(err) {
@@ -407,19 +423,24 @@ func TestSecurity_S09_LogIsFreeOfControlBytes(t *testing.T) {
 
 	LogCommand("install", []string{"evil\x1b]0;PWNED\x07", "second\n[ INFO ] forged line"})
 
-	matches, _ := filepath.Glob(filepath.Join(tmp, "gaur-*.log"))
-	if len(matches) == 0 {
-		t.Skip("log file not created")
-	}
-	data, err := os.ReadFile(matches[0])
+	data, err := os.ReadFile(GetLogFilePath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.IndexByte(string(data), 0x1b) >= 0 {
-		t.Errorf("S-09: raw ESC byte written to the log file")
+	if strings.ContainsAny(string(data), "\x1b\x07\r") {
+		t.Errorf("raw controls in log: %q", data)
 	}
-	if strings.Contains(string(data), "forged line") && strings.Count(string(data), "\n[ INFO ]") > 1 {
-		t.Errorf("S-09: embedded newline forged a log line")
+	var events int
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.Contains(line, "forged line") || strings.Contains(line, "install: evil") {
+			events++
+			if !strings.Contains(line, "install: evil") || !strings.Contains(line, "second\\n[ INFO ] forged line") {
+				t.Errorf("incorrect record: %q", line)
+			}
+		}
+	}
+	if events != 1 {
+		t.Errorf("expected one install record, got %d", events)
 	}
 }
 

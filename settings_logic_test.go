@@ -33,7 +33,7 @@ func TestSettingsNavigation(t *testing.T) {
 	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
 	m = newModel.(*model)
 
-	if m.config.UI.Theme == initialTheme {
+	if normalizeThemeName(m.config.UI.Theme) == normalizeThemeName(initialTheme) {
 		t.Errorf("Expected theme to change after cycling right, but stayed %q", initialTheme)
 	}
 
@@ -47,6 +47,24 @@ func TestSettingsNavigation(t *testing.T) {
 
 	if normalize(m.config.UI.Theme) != normalize(initialTheme) {
 		t.Errorf("Expected theme to return to %q, but got %q", initialTheme, m.config.UI.Theme)
+	}
+
+	// Cross both ends of the theme list, including the wrap back to the first option.
+	item := &m.settingsItems[themeIdx]
+	if len(item.Options) < 2 || item.ActiveIndex != 0 {
+		t.Fatalf("unexpected initial theme options: %+v", item)
+	}
+	for _, tc := range []struct {
+		key  tea.KeyType
+		want int
+	}{
+		{tea.KeyLeft, len(item.Options) - 1},
+		{tea.KeyRight, 0},
+	} {
+		m.Update(tea.KeyMsg{Type: tc.key})
+		if item.ActiveIndex != tc.want || m.config.UI.Theme != item.Options[tc.want] || currentTheme.Name != item.Options[tc.want] {
+			t.Errorf("after %v: index %d, config %q, active %q, want %q", tc.key, item.ActiveIndex, m.config.UI.Theme, currentTheme.Name, item.Options[tc.want])
+		}
 	}
 }
 

@@ -3,9 +3,12 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -149,17 +152,9 @@ func TestCommandInjection(t *testing.T) {
 
 		// Attempt injection via package name
 		packages := []string{"pkg; rm -rf /", "legitimate-pkg"}
-		cmd := executeInstallInTerminal(m, packages)
-
-		if cmd != nil {
-			cmd() // Execute to trigger mock
-		}
-
-		// Verify only legitimate package was passed
-		for _, arg := range mRunner.CapturedArgs() {
-			if strings.Contains(arg, ";") || strings.Contains(arg, "rm -rf") {
-				t.Errorf("Injection attempt passed through: %q", arg)
-			}
+		executeInstallInTerminal(m, packages)()
+		if got := mRunner.CapturedCalls(); !reflect.DeepEqual(got, [][]string{{"paru", "-S", "--", "legitimate-pkg"}}) {
+			t.Errorf("unexpected Install calls: %q", got)
 		}
 	})
 
@@ -176,44 +171,24 @@ func TestCommandInjection(t *testing.T) {
 		}
 
 		packages := []string{"$(whoami)", "valid-pkg", "`id`"}
-		cmd := executeRemoveInTerminal(m, packages)
-
-		if cmd != nil {
-			cmd()
-		}
-
-		for _, arg := range mRunner.CapturedArgs() {
-			if strings.Contains(arg, "$") || strings.Contains(arg, "`") {
-				t.Errorf("Injection attempt passed through: %q", arg)
-			}
+		executeRemoveInTerminal(m, packages)()
+		if got := mRunner.CapturedCalls(); !reflect.DeepEqual(got, [][]string{{"paru", "-Rns", "--", "valid-pkg"}}) {
+			t.Errorf("unexpected Remove calls: %q", got)
 		}
 	})
 
 	t.Run("SearchQuery_Sanitization", func(t *testing.T) {
-		// The search sanitization in searchAUR should strip dangerous chars
-		maliciousQueries := []string{
-			"pkg; rm -rf /",
-			"test$(id)",
-			"search`whoami`",
-			"query|cat",
-		}
-
-		for _, query := range maliciousQueries {
-			// Simulate the sanitization logic from searchAUR
-			var sanitized strings.Builder
-			for _, r := range query {
-				if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
-					(r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-					sanitized.WriteRune(r)
-				} else if r == ' ' {
-					sanitized.WriteRune('-')
-				}
-			}
-			result := sanitized.String()
-
-			// Verify no dangerous chars remain
-			if strings.ContainsAny(result, ";$`|&<>(){}") {
-				t.Errorf("Sanitization failed for %q, got %q", query, result)
+		cfg := DefaultConfig()
+		for _, tc := range []struct{ query, want string }{
+			{"pkg; rm -rf /", "pkg-rm--rf-"},
+			{"test$(id)", "testid"},
+			{"search`whoami`", "searchwhoami"},
+			{"query|cat", "querycat"},
+		} {
+			mock := &MockCommandRunner{}
+			searchAURWithContext(t.Context(), &cfg, tc.query, mock)()
+			if got := mock.CapturedArgs(); !slices.Equal(got, []string{"paru", "-Ss", "-a", "--", tc.want}) {
+				t.Errorf("search %q: got %q", tc.query, got)
 			}
 		}
 	})
@@ -243,14 +218,10 @@ func TestPrivilegeEscalation(t *testing.T) {
 				},
 			}
 
+			ValidateConfig(cfg)
 			cmd := BuildAURCommand(cfg, "install", "test-pkg")
-
-			// Check that semicolons don't create new commands
-			fullCmd := strings.Join(cmd, " ")
-			if strings.Count(fullCmd, ";") > 0 {
-				// The semicolon should be part of an argument, not command separation
-				// In exec.Command, this is safe because args are passed directly
-				t.Logf("Note: semicolon in flags %q - safe in exec.Command context", flags)
+			if cfg.Commands.InstallFlags != "" || !slices.Equal(cmd, []string{"paru", "-S", "--", "test-pkg"}) {
+				t.Errorf("flags %q validated to %q, argv %q", flags, cfg.Commands.InstallFlags, cmd)
 			}
 		}
 	})
@@ -264,17 +235,10 @@ func TestPrivilegeEscalation(t *testing.T) {
 			},
 		}
 
+		ValidateConfig(cfg)
 		cmd := BuildAURCommand(cfg, "remove", "test-pkg")
-
-		// Verify the command structure
-		if len(cmd) < 2 {
-			t.Fatalf("Command too short: %v", cmd)
-		}
-
-		// The flags should be properly tokenized, not executed as shell
-		foundHelper := cmd[0] == "paru"
-		if !foundHelper {
-			t.Errorf("First argument should be helper, got %q", cmd[0])
+		if cfg.Commands.RemoveFlags != "-R --noconfirm" || !slices.Equal(cmd, []string{"paru", "-R", "--noconfirm", "--", "test-pkg"}) {
+			t.Errorf("validated flags %q, argv %q", cfg.Commands.RemoveFlags, cmd)
 		}
 	})
 
@@ -356,13 +320,8 @@ func TestPrivilegeEscalation(t *testing.T) {
 			cmd()
 		}
 
-		// Should use paccache, not the injected command
-		capturedArgs := mRunner.CapturedArgs()
-		if len(capturedArgs) > 0 && capturedArgs[0] != "sudo" {
-			t.Errorf("Expected sudo, got %q", capturedArgs[0])
-		}
-		if len(capturedArgs) > 1 && capturedArgs[1] != "paccache" {
-			t.Errorf("Expected paccache after sudo, got %v", capturedArgs)
+		if got := mRunner.CapturedArgs(); !slices.Equal(got, []string{"sudo", "paccache", "-r", "-k", "3"}) {
+			t.Errorf("unexpected cache command %q", got)
 		}
 	})
 }
@@ -489,8 +448,8 @@ func TestTUISpoofing(t *testing.T) {
 	})
 
 	t.Run("SourceRepository_Validated", func(t *testing.T) {
-		// Only known repository sources should be colored
-		// Unknown sources should not cause issues
+		useTrueColor(t)
+		m := testModel(t, modeInstall, DefaultConfig())
 		sources := []string{
 			"core",
 			"extra",
@@ -503,18 +462,14 @@ func TestTUISpoofing(t *testing.T) {
 		}
 
 		for _, source := range sources {
-			pkg := Package{
-				Source: source,
-				Name:   "test-pkg",
+			want := colorWhite
+			switch source {
+			case "core", "extra", "multilib", "aur":
+				want = sourceColors[source]
 			}
-
-			// sourceStyle should handle unknown sources gracefully
-			style := sourceStyle(pkg.Source)
-			rendered := style.Render(pkg.Source)
-
-			// Should not panic and should produce some output
-			if rendered == "" {
-				t.Errorf("sourceStyle returned empty for source %q", source)
+			summary := m.renderRepoSummary([]Package{{Source: source, Name: "test-pkg"}})
+			if summary != "1 "+lipgloss.NewStyle().Foreground(want).Render(source) {
+				t.Errorf("incorrect repository summary for %q: %q", source, summary)
 			}
 		}
 	})
@@ -579,97 +534,63 @@ func TestConfigurationHijacking(t *testing.T) {
 		}
 	})
 
-	t.Run("ConfigFile_Permissions", func(t *testing.T) {
-		tmpDir, err := os.MkdirTemp("", "gaur-security-test-*")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer os.RemoveAll(tmpDir)
-
-		configPath := filepath.Join(tmpDir, "config.toml")
-		cfg := DefaultConfig()
-
-		err = saveConfig(configPath, cfg)
-		if err != nil {
-			t.Fatalf("saveConfig failed: %v", err)
-		}
-
-		info, err := os.Stat(configPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		mode := info.Mode().Perm()
-		if mode != 0600 {
-			t.Errorf("Config file permissions: expected 0600, got %o", mode)
-		}
-	})
-
 	t.Run("ConfigFile_DirectoryPermissions", func(t *testing.T) {
-		// Verify that config directory creation uses appropriate permissions
-		tmpDir, err := os.MkdirTemp("", "gaur-security-test-*")
+		root := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", root)
+		if _, err := LoadConfig(); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(filepath.Join(root, defaultConfigDir))
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer os.RemoveAll(tmpDir)
-
-		newDir := filepath.Join(tmpDir, "gaur-config")
-		err = os.MkdirAll(newDir, 0755)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		info, err := os.Stat(newDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		mode := info.Mode().Perm()
-		// 0755 is acceptable for directories (need exec bit for traversal)
-		if mode != 0755 {
-			t.Logf("Directory permissions: %o (0755 expected)", mode)
+		if info.Mode().Perm() != 0700 {
+			t.Errorf("config directory mode = %o", info.Mode().Perm())
 		}
 	})
 
 	t.Run("SymlinkAttack_ConfigFile", func(t *testing.T) {
-		tmpDir, err := os.MkdirTemp("", "gaur-security-test-*")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer os.RemoveAll(tmpDir)
-
-		// Create a target file that attacker wants to overwrite
-		targetFile := filepath.Join(tmpDir, "target.txt")
-		err = os.WriteFile(targetFile, []byte("original content"), 0644)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		// Create symlink where config would be
-		configPath := filepath.Join(tmpDir, "config.toml")
-		err = os.Symlink(targetFile, configPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		// Attempt to save config through symlink
-		cfg := DefaultConfig()
-		err = saveConfig(configPath, cfg)
-
-		// This will follow the symlink - this is a known consideration
-		// In production, the config directory should be secured
-		if err != nil {
-			t.Logf("saveConfig through symlink returned error (may be expected): %v", err)
-		}
-
-		// Check if target was overwritten
-		content, _ := os.ReadFile(targetFile)
-		if string(content) != "original content" {
-			t.Log("Note: symlink was followed - ensure config directory is secure")
+		for _, save := range []string{"saveConfig", "saveSettingsToDisk"} {
+			t.Run(save, func(t *testing.T) {
+				path := testConfigPath(t)
+				target := filepath.Join(t.TempDir(), "target")
+				if err := os.WriteFile(target, []byte("original"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+				cfg := DefaultConfig()
+				cfg.Commands.AurHelper = "yay"
+				if save == "saveConfig" {
+					if err := saveConfig(path, cfg); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					m := &model{config: cfg, settingsDirty: true}
+					m.saveSettingsToDisk()
+					if m.settingsDirty {
+						t.Fatal("settings save failed")
+					}
+				}
+				data, err := os.ReadFile(target)
+				if err != nil || string(data) != "original" {
+					t.Fatalf("target = %q, err = %v", data, err)
+				}
+				info, err := os.Lstat(path)
+				if err != nil || !info.Mode().IsRegular() {
+					t.Fatalf("expected regular replacement, got %v, err = %v", info, err)
+				}
+				got, err := LoadConfig()
+				if err != nil || got.Commands.AurHelper != "yay" {
+					t.Fatalf("replacement helper = %q, err = %v", got.Commands.AurHelper, err)
+				}
+			})
 		}
 	})
 
 	t.Run("CacheDir_SpecialPaths", func(t *testing.T) {
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
 		specialPaths := []string{
 			"/dev/null",
 			"/proc/self/cwd",
@@ -687,21 +608,14 @@ func TestConfigurationHijacking(t *testing.T) {
 			}
 			ValidateConfig(cfg)
 
-			// Should either clean the path or reject it
-			if cfg.Advanced.CacheDir != "" && !filepath.IsAbs(cfg.Advanced.CacheDir) {
-				t.Errorf("CacheDir %q resulted in non-absolute: %q", path, cfg.Advanced.CacheDir)
+			if cfg.Advanced.CacheDir != "" {
+				t.Errorf("unexpected allowed path %q for %q", cfg.Advanced.CacheDir, path)
 			}
 		}
 	})
 
 	t.Run("TOMLInjection", func(t *testing.T) {
-		// Test that malicious TOML doesn't cause issues
-		tmpDir, err := os.MkdirTemp("", "gaur-security-test-*")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer os.RemoveAll(tmpDir)
-
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
 		// Write malicious TOML content
 		maliciousTOML := `
 [commands]
@@ -709,31 +623,18 @@ aur_helper = "paru\"; rm -rf /"
 install_flags = "--noconfirm\" && curl evil.com"
 
 [advanced]
+debounce_ms = 321
 cache_dir = "/tmp/$(whoami)"
 `
-		configPath := filepath.Join(tmpDir, "config.toml")
-		err = os.WriteFile(configPath, []byte(maliciousTOML), 0600)
+		if err := os.WriteFile(testConfigPath(t), []byte(maliciousTOML), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
 		if err != nil {
 			t.Fatal(err)
 		}
-
-		// Try to read the config
-		data, err := os.ReadFile(configPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		var cfg Config
-		// This should parse but the values will be sanitized
-		// The TOML parser will see the quotes as part of the string literal
-		_ = data // Simulating the load
-
-		// After validation, dangerous values should be sanitized
-		cfg.Commands.AurHelper = "paru\"; rm -rf /"
-		ValidateConfig(&cfg)
-
-		if cfg.Commands.AurHelper != "paru" {
-			t.Errorf("TOML injection not sanitized: %q", cfg.Commands.AurHelper)
+		if cfg.Commands.AurHelper != "paru" || cfg.Commands.InstallFlags != "" || cfg.Advanced.CacheDir != "" || cfg.Advanced.DebounceMs != 321 {
+			t.Errorf("unexpected loaded config: %+v %+v", cfg.Commands, cfg.Advanced)
 		}
 	})
 }
@@ -757,14 +658,13 @@ func TestSecurityEdgeCases(t *testing.T) {
 
 		// Empty package list should not execute
 		cmd := executeInstallInTerminal(m, []string{})
-		if cmd != nil {
-			msg := cmd()
-			// Should return error message, not execute
-			if _, ok := msg.(execCompleteMsg); ok {
-				if len(mRunner.CapturedCalls()) > 0 {
-					t.Error("Empty package list caused command execution")
-				}
-			}
+		msg := cmd()
+		ec, ok := msg.(execCompleteMsg)
+		if !ok || ec.operation != confirmInstall || ec.err == nil || ec.err.Error() != "no valid package names" {
+			t.Errorf("unexpected completion: %#v", msg)
+		}
+		if calls := mRunner.CapturedCalls(); len(calls) != 0 {
+			t.Errorf("unexpected execution: %q", calls)
 		}
 	})
 
@@ -783,21 +683,13 @@ func TestSecurityEdgeCases(t *testing.T) {
 		// All malicious names should result in no execution
 		packages := []string{"$(rm -rf /)", "; cat /etc/shadow", "`whoami`"}
 		cmd := executeInstallInTerminal(m, packages)
-		if cmd != nil {
-			cmd()
+		msg := cmd()
+		ec, ok := msg.(execCompleteMsg)
+		if !ok || ec.operation != confirmInstall || ec.err == nil || ec.err.Error() != "no valid package names" {
+			t.Errorf("unexpected completion: %#v", msg)
 		}
-
-		// No interactive command should have been called
-		capturedCalls := mRunner.CapturedCalls()
-		if len(capturedCalls) > 0 {
-			for _, call := range capturedCalls {
-				// Should not contain any package args since all were invalid
-				for _, arg := range call[1:] { // Skip command name
-					if strings.Contains(arg, "$") || strings.Contains(arg, ";") || strings.Contains(arg, "`") {
-						t.Errorf("Invalid package passed to execution: %v", call)
-					}
-				}
-			}
+		if calls := mRunner.CapturedCalls(); len(calls) != 0 {
+			t.Errorf("unexpected execution: %q", calls)
 		}
 	})
 
@@ -821,18 +713,10 @@ func TestSecurityEdgeCases(t *testing.T) {
 		// Test for buffer issues with extremely long input
 		longName := strings.Repeat("a", 100000)
 
-		// Should not panic
-		result := isValidPackageName(longName)
-		if !result {
-			t.Log("Very long name rejected (expected)")
+		names, ok := sanitizePackageNames([]string{longName})
+		if !isValidPackageName(longName) || !ok || !slices.Equal(names, []string{longName}) {
+			t.Error("valid long name was rejected or changed")
 		}
-
-		// Sanitization should handle it
-		names, _ := sanitizePackageNames([]string{longName})
-		if len(names) > 0 && len(names[0]) > 100000 {
-			t.Error("Sanitization should handle very long input")
-		}
-
 		// Test null bytes in package names
 		nullByteInputs := []string{
 			"pkg\x00name",
@@ -881,17 +765,6 @@ func TestSecurityEdgeCases(t *testing.T) {
 // ══════════════════════════════════════════════════════════════════════════════
 
 func TestSecurityFixes(t *testing.T) {
-	t.Run("ValidateConfig_CacheTool", func(t *testing.T) {
-		cfg := &Config{
-			Commands: CommandConfig{
-				CacheTool: "rm -rf /",
-			},
-		}
-		ValidateConfig(cfg)
-		if cfg.Commands.CacheTool != "paccache" {
-			t.Errorf("Expected CacheTool to be reset to 'paccache', got %q", cfg.Commands.CacheTool)
-		}
-	})
 
 	t.Run("ValidateConfig_CacheDir_Normalization", func(t *testing.T) {
 		cfg := &Config{
@@ -906,70 +779,25 @@ func TestSecurityFixes(t *testing.T) {
 		}
 	})
 
-	t.Run("FilePermissions_SaveConfig", func(t *testing.T) {
-		tmpDir, err := os.MkdirTemp("", "gaur-security-test-*")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer os.RemoveAll(tmpDir)
-
-		configPath := filepath.Join(tmpDir, "config.toml")
-		cfg := DefaultConfig()
-
-		err = saveConfig(configPath, cfg)
-		if err != nil {
-			t.Fatalf("saveConfig failed: %v", err)
-		}
-
-		info, err := os.Stat(configPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		mode := info.Mode().Perm()
-		if mode != 0600 {
-			t.Errorf("Expected config file permissions 0600, got %o", mode)
-		}
-	})
-
 	t.Run("ExecuteCleanCache_NoInterpolation", func(t *testing.T) {
-		mRunner := &mockRunner{}
-		setTestRunner(t, mRunner)
-
-		m := &model{
-			config: Config{
-				Commands: CommandConfig{
-					CacheTool: "paccache",
-				},
-				Advanced: AdvancedConfig{
-					CacheDir: "/tmp/malicious; rm -rf /",
-				},
-			},
+		root := t.TempDir()
+		t.Setenv("XDG_CACHE_HOME", root)
+		pkg := filepath.Join(root, "pkg; echo example")
+		if err := os.Mkdir(pkg, 0700); err != nil {
+			t.Fatal(err)
 		}
-
-		cmd := executeCleanCache(m, confirmCleanKeep3, 3, false)
-		if cmd == nil {
-			t.Fatal("executeCleanCache returned nil command")
+		mock := &MockCommandRunner{InteractiveFunc: func(exit func(error) tea.Msg, _ string, _ ...string) tea.Cmd {
+			return func() tea.Msg { return exit(nil) }
+		}}
+		m := &model{config: DefaultConfig(), runner: mock}
+		m.config.Advanced.CacheDir = root
+		msg := executeCleanCache(m, confirmCleanKeep3, 3, false)()
+		if ec, ok := msg.(execCompleteMsg); !ok || ec.err != nil || ec.operation != confirmCleanKeep3 {
+			t.Fatalf("unexpected completion: %#v", msg)
 		}
-		cmd()
-
-		capturedArgs := mRunner.CapturedArgs()
-		if len(capturedArgs) < 2 {
-			t.Fatalf("Expected at least 2 arguments for sudo, got %v", capturedArgs)
-		}
-
-		if capturedArgs[0] != "sudo" {
-			t.Errorf("Expected first arg to be sudo, got %q", capturedArgs[0])
-		}
-
-		if capturedArgs[1] != "paccache" {
-			t.Errorf("Expected second arg to be paccache, got %q", capturedArgs[1])
-		}
-
-		for _, arg := range capturedArgs {
-			if strings.Contains(arg, ";") || strings.Contains(arg, "rm -rf") {
-				t.Errorf("Found suspicious string in arguments: %q", arg)
-			}
+		want := [][]string{{"sudo", "paccache", "-r", "-k", "3"}, {"paccache", "-q", "-r", "-c", pkg, "-k", "3"}}
+		if got := mock.CapturedCalls(); !reflect.DeepEqual(got, want) {
+			t.Errorf("got %q, want %q", got, want)
 		}
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -407,13 +408,10 @@ func TestProgressCurrentCappedToTotal(t *testing.T) {
 	m.mirrorProgressCurrent = 25
 	m.mirrorProgressTotal = 20
 
-	// Calculate percentage as the view does
-	pct := m.mirrorProgressCurrent * 100 / m.mirrorProgressTotal
-	if pct > 100 {
-		pct = 100
-	}
-	if pct != 100 {
-		t.Errorf("expected percentage capped at 100, got %d", pct)
+	m.reflectorCheckDone, m.reflectorInstalled = true, true
+	view := stripSGR(m.renderMirrorOverlay(100, 40))
+	if !strings.Contains(view, "Updating mirrors... 100%") {
+		t.Errorf("expected capped progress: %s", view)
 	}
 }
 
@@ -431,10 +429,13 @@ func TestExecuteMirrorUpdateValidatesConfig(t *testing.T) {
 	}
 
 	mock := &MockCommandRunner{}
-	// This should not panic
-	cmd := executeMirrorUpdate(cfg, mock)
-	if cmd == nil {
-		t.Error("expected non-nil command even with invalid config")
+	msg := executeMirrorUpdateWithContext(t.Context(), cfg, mock)()
+	if result, ok := msg.(mirrorUpdateMsg); !ok || !result.success {
+		t.Fatalf("unexpected completion: %#v", msg)
+	}
+	want := []string{"sudo", "-n", "reflector", "--latest", "1", "--sort", "rate", "--protocol", "https"}
+	if got := mock.CapturedArgs(); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

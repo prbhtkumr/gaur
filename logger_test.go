@@ -253,7 +253,6 @@ func TestSpecializedLoggers(t *testing.T) {
 	}
 	defer CloseLogger()
 
-	// Test specialized loggers - they should not panic
 	LogModeChange(modeDashboard, modeInstall)
 	LogCommand("install", []string{"pkg1", "pkg2"})
 	LogCommand("install", []string{})
@@ -264,6 +263,21 @@ func TestSpecializedLoggers(t *testing.T) {
 	LogSettingChange("theme", "old", "new")
 	LogCacheOperation("keep3", "100MB")
 	LogRefresh("user-request")
+	data, err := os.ReadFile(GetLogFilePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"install: pkg1, pkg2",
+		"install: (no packages)",
+		"install: p1, p2, p3, p4, p5... (+2 more)",
+		"install completed successfully",
+		"Cache clean: keep3 (estimated: 100MB)",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("missing log event %q", want)
+		}
+	}
 }
 
 func TestModeString(t *testing.T) {

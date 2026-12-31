@@ -314,65 +314,11 @@ func TestValidateMirrorConfig(t *testing.T) {
 	}
 }
 
-func TestGetMirrorSortOptions(t *testing.T) {
-	options := GetMirrorSortOptions()
-
-	if len(options) != len(MirrorSortOptions) {
-		t.Errorf("Expected %d sort options, got %d", len(MirrorSortOptions), len(options))
-	}
-
-	expectedOptions := []string{"Rate", "Age", "Score", "Country", "Delay"}
-	for i, expected := range expectedOptions {
-		if options[i] != expected {
-			t.Errorf("Option %d: expected %s, got %s", i, expected, options[i])
-		}
-	}
-}
-
-func TestGetMirrorCountryNames(t *testing.T) {
-	names := GetMirrorCountryNames()
-
-	if len(names) != len(MirrorCountries) {
-		t.Errorf("Expected %d country names, got %d", len(MirrorCountries), len(names))
-	}
-
-	// First should be Worldwide
-	if names[0] != "Worldwide" {
-		t.Errorf("First country should be Worldwide, got %s", names[0])
-	}
-
-	// Check some known countries
-	found := make(map[string]bool)
-	for _, name := range names {
-		found[name] = true
-	}
-
-	expectedCountries := []string{"United States", "Germany", "Japan", "Australia"}
-	for _, country := range expectedCountries {
-		if !found[country] {
-			t.Errorf("Expected to find %s in country list", country)
-		}
-	}
-}
-
-func TestGetMirrorProtocolNames(t *testing.T) {
-	protocols := GetMirrorProtocolNames()
-
-	if len(protocols) != len(MirrorProtocols) {
-		t.Errorf("Expected %d protocol names, got %d", len(MirrorProtocols), len(protocols))
-	}
-
-	expectedProtocols := []string{"HTTPS", "HTTP", "Both"}
-	for i, expected := range expectedProtocols {
-		if protocols[i] != expected {
-			t.Errorf("Protocol %d: expected %s, got %s", i, expected, protocols[i])
-		}
-	}
-}
-
 func TestGetReflectorCommandPreview(t *testing.T) {
 	cfg := DefaultMirrorConfig()
-	preview := GetReflectorCommandPreview(cfg)
+	m := newTestModelMirror(t)
+	m.mirrorConfig = cfg
+	preview := stripSGR(m.renderMirrorCommandPreview(120, currentTheme.DimText))
 
 	if !strings.HasPrefix(preview, "sudo reflector") {
 		t.Errorf("Preview should start with 'sudo reflector', got: %s", preview)
@@ -461,6 +407,19 @@ func TestFindCountryByName(t *testing.T) {
 }
 
 func TestMirrorSortOptions(t *testing.T) {
+	options := GetMirrorSortOptions()
+
+	if len(options) != len(MirrorSortOptions) {
+		t.Errorf("Expected %d sort options, got %d", len(MirrorSortOptions), len(options))
+	}
+
+	expectedOptions := []string{"Rate", "Age", "Score", "Country", "Delay"}
+	for i, expected := range expectedOptions {
+		if options[i] != expected || MirrorSortOptions[i].Name != expected {
+			t.Errorf("Option %d: expected %s, got %s", i, expected, options[i])
+		}
+	}
+
 	// Verify all sort options have valid flags
 	for _, opt := range MirrorSortOptions {
 		if opt.Name == "" {
@@ -476,6 +435,19 @@ func TestMirrorSortOptions(t *testing.T) {
 }
 
 func TestMirrorProtocols(t *testing.T) {
+	protocols := GetMirrorProtocolNames()
+
+	if len(protocols) != len(MirrorProtocols) {
+		t.Errorf("Expected %d protocol names, got %d", len(MirrorProtocols), len(protocols))
+	}
+
+	expectedProtocols := []string{"HTTPS", "HTTP", "Both"}
+	for i, expected := range expectedProtocols {
+		if protocols[i] != expected || MirrorProtocols[i].Name != expected {
+			t.Errorf("Protocol %d: expected %s, got %s", i, expected, protocols[i])
+		}
+	}
+
 	// Verify protocol options
 	if len(MirrorProtocols) < 3 {
 		t.Error("Expected at least 3 protocol options")
@@ -498,6 +470,33 @@ func TestMirrorProtocols(t *testing.T) {
 }
 
 func TestMirrorCountries(t *testing.T) {
+	names := GetMirrorCountryNames()
+
+	if len(names) != len(MirrorCountries) {
+		t.Errorf("Expected %d country names, got %d", len(MirrorCountries), len(names))
+	}
+
+	// First should be Worldwide
+	if names[0] != "Worldwide" {
+		t.Errorf("First country should be Worldwide, got %s", names[0])
+	}
+
+	// Check some known countries
+	found := make(map[string]bool)
+	for i, name := range names {
+		if name != MirrorCountries[i].Name {
+			t.Errorf("country %d: got %q, want %q", i, name, MirrorCountries[i].Name)
+		}
+		found[name] = true
+	}
+
+	expectedCountries := []string{"United States", "Germany", "Japan", "Australia"}
+	for _, country := range expectedCountries {
+		if !found[country] {
+			t.Errorf("Expected to find %s in country list", country)
+		}
+	}
+
 	// Verify first country is Worldwide with empty code
 	if MirrorCountries[0].Name != "Worldwide" {
 		t.Errorf("First country should be Worldwide, got %s", MirrorCountries[0].Name)

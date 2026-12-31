@@ -3,6 +3,9 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 )
 
 func newTestThemeLoader() *ThemeLoader {
@@ -14,6 +17,9 @@ func newTestThemeLoader() *ThemeLoader {
 	defaultTheme.Name = "Catppuccin Mocha"
 
 	tl.themes["Catppuccin Mocha"] = defaultTheme
+	second := getFallbackDefaults("dracula.toml")
+	second.Name = "Dracula"
+	tl.themes[second.Name] = second
 	setTheme(defaultTheme)
 
 	return tl
@@ -66,4 +72,11 @@ func stripSGR(s string) string {
 		b.WriteByte(s[i])
 	}
 	return b.String()
+}
+
+func useTrueColor(t *testing.T) {
+	t.Helper()
+	previous := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(previous) })
 }

@@ -240,3 +240,59 @@ func TestAltModeSwitchingWithFocusedInput(t *testing.T) {
 		}
 	})
 }
+
+func TestQuitKeyWithFocus(t *testing.T) {
+	// Initialize model in Install mode where search is available
+	m := testModel(t, modeInstall, DefaultConfig())
+	m.loading = false
+
+	// 1. Test 'q' without focus (should quit)
+	m.textInput.Blur()
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	if cmd == nil {
+		t.Errorf("Expected tea.Quit command when 'q' is pressed without focus, got nil")
+	} else {
+		msg := cmd()
+		if _, ok := msg.(tea.QuitMsg); !ok {
+			t.Errorf("Expected tea.QuitMsg, got %T", msg)
+		}
+	}
+
+	// 2. Test 'q' with focus (should NOT quit)
+	m = testModel(t, modeInstall, DefaultConfig())
+	m.loading = false
+	m.textInput.Focus()
+
+	newModel, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	updatedModel := newModel.(*model)
+
+	if cmd != nil {
+		// Check if it's tea.Quit
+		msg := cmd()
+		if _, ok := msg.(tea.QuitMsg); ok {
+			t.Errorf("Expected application NOT to quit when 'q' is pressed with focus, but it did")
+		}
+	}
+
+	if got := updatedModel.textInput.Value(); got != "q" {
+		t.Errorf("focused input = %q, want q", got)
+	}
+}
+
+func TestCtrlCAlwaysQuits(t *testing.T) {
+	m := testModel(t, modeInstall, DefaultConfig())
+	m.loading = false
+	m.textInput.Focus()
+
+	// ctrl+c should ALWAYS quit regardless of focus
+	newModel, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	_ = newModel
+	if cmd == nil {
+		t.Errorf("Expected tea.Quit command when ctrl+c is pressed even with focus, got nil")
+	} else {
+		msg := cmd()
+		if _, ok := msg.(tea.QuitMsg); !ok {
+			t.Errorf("Expected tea.QuitMsg, got %T", msg)
+		}
+	}
+}

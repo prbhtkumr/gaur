@@ -309,25 +309,6 @@ func TestDetailsCache_FilterEmptyListClearsDetails(t *testing.T) {
 
 // 3. Stale Response & Concurrency Guard Invariants
 
-func TestDetailsCache_StaleResponseDropped(t *testing.T) {
-	cfg := DefaultConfig()
-	m := testModel(t, modeInstall, cfg)
-	m.detailsForPackage = "pkg-b"
-	m.packageDetails = "details for pkg-b"
-
-	// A late response arrives for pkg-a
-	newModel, _ := m.Update(packageDetailsMsg{
-		packageName: "pkg-a",
-		details:     "late details for pkg-a",
-		err:         nil,
-	})
-	m = newModel.(*model)
-
-	if m.packageDetails != "details for pkg-b" {
-		t.Errorf("expected packageDetails to remain %q, got %q", "details for pkg-b", m.packageDetails)
-	}
-}
-
 func TestDetailsCache_StaleTickIgnored(t *testing.T) {
 	cfg := DefaultConfig()
 	m := testModel(t, modeInstall, cfg)

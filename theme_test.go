@@ -20,6 +20,9 @@ func TestFilenameToDisplayName(t *testing.T) {
 		{"solarized_dark.toml", "Solarized Dark"},
 		{"a_b_c.toml", "A B C"},
 		{"single.toml", "Single"},
+		{"../../../etc/passwd.toml", "../../../Etc/Passwd"},
+		{"$(whoami).toml", "$(Whoami)"},
+		{"test.toml", "Test"},
 	}
 
 	for _, tt := range tests {
@@ -58,7 +61,7 @@ func TestNormalizeThemeName(t *testing.T) {
 func TestThemeLoaderGetTheme(t *testing.T) {
 	tl := newTestThemeLoader()
 
-	theme, ok := tl.GetTheme("Catppuccin Mocha")
+	theme, ok := tl.GetThemeByConfigName("Catppuccin Mocha")
 	if !ok {
 		t.Fatal("Expected to find Catppuccin Mocha theme")
 	}
@@ -85,6 +88,7 @@ func TestThemeLoaderGetThemeByConfigName(t *testing.T) {
 		{"hyphens", "catppuccin-mocha", true},
 		{"underscore", "catppuccin_mocha", true},
 		{"unknown", "Nonexistent Theme", false},
+		{"partial", "cat", false},
 		{"empty", "", false},
 	}
 
@@ -102,8 +106,8 @@ func TestThemeLoaderListThemes(t *testing.T) {
 	tl := newTestThemeLoader()
 	themes := tl.ListThemes()
 
-	if len(themes) == 0 {
-		t.Fatal("ListThemes returned empty list")
+	if len(themes) < 2 {
+		t.Fatalf("need multiple themes to check sorting, got %v", themes)
 	}
 
 	for i := 1; i < len(themes); i++ {
@@ -205,18 +209,6 @@ text = ""
 
 	if string(theme.BorderColor) == "" {
 		t.Error("Empty color should get default value from applyDefaults")
-	}
-}
-
-func TestApplyDefaults(t *testing.T) {
-	theme := Theme{
-		BorderColor: lipgloss.Color(""),
-	}
-
-	result := applyDefaults(theme, "test.toml")
-
-	if string(result.BorderColor) == "" {
-		t.Error("applyDefaults should set BorderColor to default")
 	}
 }
 

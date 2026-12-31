@@ -153,3 +153,37 @@ func TestNarrowTerminalDialogWidthClamping(t *testing.T) {
 		}
 	}
 }
+
+func TestMatchIndicesConsolidation(t *testing.T) {
+	// This test ensures that we are using m.matchIndices for all modes in View()
+	// by checking if the render logic correctly picks up indices from m.matchIndices
+	// even in Remove mode.
+
+	m := testModel(t, modeRemove, DefaultConfig())
+	m.width = 100
+	m.height = 40
+
+	pkgList := []Package{
+		{Source: "extra", Name: "vim", Version: "9.0"},
+	}
+	m.filteredInstalled = pkgList
+
+	// Set matchIndices
+	m.matchIndices = map[int][]int{
+		0: {6, 7, 8}, // vim
+	}
+
+	useTrueColor(t)
+	m.loading = false
+	m.loadingDetails = false
+	m.installed = pkgList
+	view := m.View()
+	want := matchHighlightStyle.Render("vim")
+	if want == "vim" || !strings.Contains(view, want) || !strings.Contains(stripSGR(view), "extra/vim") {
+		t.Errorf("missing highlighted vim: %q", view)
+	}
+	m.matchIndices = nil
+	if strings.Contains(m.View(), want) {
+		t.Error("still highlighted without match indices")
+	}
+}

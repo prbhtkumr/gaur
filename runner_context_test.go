@@ -143,7 +143,7 @@ func TestGetInstalledPackagesDefault(t *testing.T) {
 			return []byte(""), nil
 		},
 	}
-	cmd := getInstalledPackages(mock)
+	cmd := getInstalledPackagesWithContext(t.Context(), mock)
 	msg := cmd()
 	instMsg, ok := msg.(installedPackagesMsg)
 	if !ok {
@@ -161,7 +161,7 @@ func TestParseInstalledPackages(t *testing.T) {
 		},
 	}
 	output := "Name: ripgrep\nVersion: 14.1.0\nDescription: Fast search tool\n\n"
-	pkgs, err := parseInstalledPackages(output, mock)
+	pkgs, err := parseInstalledPackagesWithContext(t.Context(), output, mock)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

@@ -45,35 +45,27 @@ func TestTokenizeFlags(t *testing.T) {
 	}
 }
 
-func TestConfigLoadPersistence(t *testing.T) {
-	// Create a temporary directory for testing config
-	tmpDir, err := os.MkdirTemp("", "gaur-test-*")
-	if err != nil {
+func testConfigPath(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", root)
+	dir := filepath.Join(root, defaultConfigDir)
+	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	defer os.RemoveAll(tmpDir)
+	return filepath.Join(dir, defaultConfigFile)
+}
 
-	configPath := filepath.Join(tmpDir, "config.toml")
-
-	// Test Saving
+func TestConfigLoadPersistence(t *testing.T) {
+	path := testConfigPath(t)
 	cfg := DefaultConfig()
 	cfg.UI.Theme = "dracula"
-	err = saveConfig(configPath, cfg)
-	if err != nil {
-		t.Errorf("Failed to save config: %v", err)
-	}
-
-	// Test Manual Loading (Simulating what LoadConfig does after path resolution)
-	data, err := os.ReadFile(configPath)
-	if err != nil {
+	if err := saveConfig(path, cfg); err != nil {
 		t.Fatal(err)
 	}
-
-	if !testing.Short() {
-		// Verify content contains dracula
-		if !strings.Contains(string(data), "dracula") {
-			t.Error("Saved TOML does not contain the updated theme value")
-		}
+	got, err := LoadConfig()
+	if err != nil || got.UI.Theme != cfg.UI.Theme {
+		t.Fatalf("reloaded theme = %q, err = %v", got.UI.Theme, err)
 	}
 }
 

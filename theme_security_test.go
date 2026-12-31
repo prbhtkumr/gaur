@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 )
 
 func TestTomlInjectionPrevention(t *testing.T) {
+	useTrueColor(t)
 	maliciousInputs := []struct {
 		name  string
 		input string
@@ -42,33 +44,34 @@ func TestTomlInjectionPrevention(t *testing.T) {
 			theme, err := tl.parseTheme([]byte(tt.input), "test.toml")
 
 			if err != nil {
-				return
+				t.Fatal(err)
 			}
-
-			_ = lipgloss.NewStyle().Foreground(theme.BorderColor).Render("test")
+			if theme.BorderColor != "#ffffff" || theme.SelectedColor != "#cba6f7" {
+				t.Fatalf("unexpected colors: %q %q", theme.BorderColor, theme.SelectedColor)
+			}
+			if got := lipgloss.NewStyle().Foreground(theme.BorderColor).Render("test"); stripSGR(got) != "test" || got == "test" {
+				t.Errorf("unexpected render: %q", got)
+			}
 		})
 	}
 }
 
 func TestTomlInvalidSyntax(t *testing.T) {
-	invalidInputs := []struct {
-		name  string
-		input string
+	tl := &ThemeLoader{}
+	for _, tc := range []struct {
+		name, input string
+		valid       bool
 	}{
-		{"unclosed string", "border = \"#6c7086"},
-		{"invalid toml", "[[[["},
-		{"invalid key", "123border = \"#6c7086\""},
-		{"empty file", ""},
-		{"random binary", "\x00\x01\x02\x03"},
-	}
-
-	for _, tt := range invalidInputs {
-		t.Run(tt.name, func(t *testing.T) {
-			tl := &ThemeLoader{themes: make(map[string]Theme)}
-			_, err := tl.parseTheme([]byte(tt.input), "test.toml")
-
-			if err == nil && tt.input != "" {
-				t.Log("Parser accepted potentially invalid input, which is acceptable")
+		{"unclosed string", "border = \"#6c7086", false}, {"invalid toml", "[[[[", false},
+		{"numeric key", "123border = \"#6c7086\"", true}, {"empty file", "", true}, {"random binary", "\x00\x01\x02\x03", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme, err := tl.parseTheme([]byte(tc.input), "test.toml")
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid = %v, parse error = %v", tc.valid, err)
+			}
+			if tc.valid && theme.BorderColor != getFallbackDefaults("test.toml").BorderColor {
+				t.Error("missing default border")
 			}
 		})
 	}
@@ -93,7 +96,17 @@ func TestThemeLoaderPathTraversalPrevention(t *testing.T) {
 		userThemesDir: themedDir,
 	}
 
+	outside := filepath.Join(tmpDir, "outside.toml")
+	if err := os.WriteFile(outside, []byte(safeContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(themedDir, "escape.toml")); err != nil {
+		t.Fatal(err)
+	}
 	tl.loadUserThemes()
+	if len(tl.themes) != 1 || tl.themes["Safe"].BorderColor != "#6c7086" {
+		t.Fatalf("expected only safe theme, got %v", tl.ListThemes())
+	}
 
 	for name := range tl.themes {
 		if strings.Contains(name, "..") {
@@ -176,6 +189,7 @@ func TestEmbeddedThemesIntegrity(t *testing.T) {
 }
 
 func TestThemeColorValidation(t *testing.T) {
+	useTrueColor(t)
 	colorFormats := []struct {
 		name    string
 		color   string
@@ -207,7 +221,21 @@ func TestThemeColorValidation(t *testing.T) {
 					t.Errorf("sanitizeColor(%q) = %q, expected fallback #ffffff", tt.color, sanitized)
 				}
 			}
-			_ = lipgloss.NewStyle().Foreground(lipgloss.Color(sanitized)).Render("test")
+			theme, err := (&ThemeLoader{}).parseTheme([]byte(fmt.Sprintf("border = %q", tt.color)), "test.toml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := lipgloss.Color(sanitized)
+			if tt.color == "" {
+				want = getFallbackDefaults("test.toml").BorderColor
+			}
+			if theme.BorderColor != want {
+				t.Errorf("parsed border = %q, want %q", theme.BorderColor, want)
+			}
+			got := lipgloss.NewStyle().Foreground(theme.BorderColor).Render("test")
+			if stripSGR(got) != "test" || got == "test" {
+				t.Errorf("invalid color output %q", got)
+			}
 		})
 	}
 }
@@ -279,28 +307,12 @@ func TestThemeLoaderUserOverrideEmbedded(t *testing.T) {
 
 	tl.loadUserThemes()
 
-	theme, ok := tl.GetTheme("Catppuccin Mocha")
+	theme, ok := tl.GetThemeByConfigName("catppuccin-mocha")
 	if !ok {
 		t.Fatal("Expected to find Catppuccin Mocha theme")
 	}
 
-	if string(theme.BorderColor) == "#ff0000" {
-		t.Log("User theme successfully overrides embedded theme")
-	}
-}
-
-func TestFilenameToDisplayNameSecurity(t *testing.T) {
-	maliciousNames := []struct {
-		input string
-	}{
-		{"../../../etc/passwd.toml"},
-		{"$(whoami).toml"},
-		{"test.toml"},
-	}
-
-	for _, tt := range maliciousNames {
-		t.Run(tt.input, func(t *testing.T) {
-			_ = filenameToDisplayName(tt.input)
-		})
+	if theme.BorderColor != "#ff0000" {
+		t.Errorf("user override border = %q", theme.BorderColor)
 	}
 }

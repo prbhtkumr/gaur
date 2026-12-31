@@ -11,26 +11,17 @@ import (
 func TestNoHardcodedAURHelpers(t *testing.T) {
 	// Files to skip
 	skipFiles := map[string]bool{
-		"config.go":           true, // Default values are allowed
-		"config_test.go":      true,
-		"commands_test.go":    true,
-		"model_test.go":       true,
-		"integration_test.go": true,
-		"mock_runner_test.go": true,
-		"quit_test.go":        true,
-		"dashboard_test.go":   true,
-		"cache_logic_test.go": true,
-		"types.go":            true, // Struct definitions
+		"config.go": true, // Default values are allowed
+		"types.go":  true, // Struct definitions
 	}
 
 	// Patterns that look like hardcoded helper usage in commands
 	// Searching for "paru" or "yay" inside function calls like runner.Run("paru", ...)
 	// or labels like "paru:"
 	patterns := []*regexp.Regexp{
-		regexp.MustCompile(`runner\.Run\s*\(\s*"paru"`),
-		regexp.MustCompile(`runner\.Run\s*\(\s*"yay"`),
-		regexp.MustCompile(`runner\.Interactive\s*\(\s*[^,]+,\s*"paru"`),
-		regexp.MustCompile(`runner\.Interactive\s*\(\s*[^,]+,\s*"yay"`),
+		regexp.MustCompile(`\.(Run|Command)\s*\(\s*"(paru|yay)"`),
+		regexp.MustCompile(`\.(RunContext|CommandContext|Interactive|RunWithInput|RunWithStderrScan)\s*\(\s*[^,]+,\s*"(paru|yay)"`),
+		regexp.MustCompile(`\.RunWithInputContext\s*\(\s*[^,]+,\s*[^,]+,\s*"(paru|yay)"`),
 		regexp.MustCompile(`"paru:"`),
 		regexp.MustCompile(`"yay:"`),
 	}

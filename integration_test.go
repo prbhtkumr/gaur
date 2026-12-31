@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestLoadRepoPackagesWithMock(t *testing.T) {
 	}
 	setTestRunner(t, mock)
 
-	cmd := loadRepoPackages()
+	cmd := loadRepoPackagesWithContext(t.Context())
 	msg := cmd()
 
 	repoMsg, ok := msg.(repoPackagesMsg)
@@ -54,7 +55,7 @@ func TestSearchAURWithMock(t *testing.T) {
 	setTestRunner(t, mock)
 
 	cfg := DefaultConfig()
-	cmd := searchAUR(&cfg, "pkg")
+	cmd := searchAURWithContext(t.Context(), &cfg, "pkg")
 	msg := cmd()
 
 	aurMsg, ok := msg.(aurSearchMsg)
@@ -82,7 +83,7 @@ func TestSearchAURFailure(t *testing.T) {
 	setTestRunner(t, mock)
 
 	cfg := DefaultConfig()
-	cmd := searchAUR(&cfg, "pkg")
+	cmd := searchAURWithContext(t.Context(), &cfg, "pkg")
 	msg := cmd()
 
 	aurMsg, ok := msg.(aurSearchMsg)
@@ -109,7 +110,7 @@ func TestSearchAURNoResults(t *testing.T) {
 	setTestRunner(t, mock)
 
 	cfg := DefaultConfig()
-	cmd := searchAUR(&cfg, "nonexistent-pkg")
+	cmd := searchAURWithContext(t.Context(), &cfg, "nonexistent-pkg")
 	msg := cmd()
 
 	aurMsg, ok := msg.(aurSearchMsg)
@@ -136,7 +137,7 @@ func TestSearchAURNoResultsExit1(t *testing.T) {
 	setTestRunner(t, mock)
 
 	cfg := DefaultConfig()
-	cmd := searchAUR(&cfg, "nonexistent-pkg")
+	cmd := searchAURWithContext(t.Context(), &cfg, "nonexistent-pkg")
 	msg := cmd()
 
 	aurMsg, ok := msg.(aurSearchMsg)
@@ -144,12 +145,8 @@ func TestSearchAURNoResultsExit1(t *testing.T) {
 		t.Fatalf("expected aurSearchMsg, got %T", msg)
 	}
 
-	// Currently it probably returns an error because of exit status 1
-	// We want to verify this behavior
-	if aurMsg.err == nil {
-		t.Log("AUR helper returned success for no matches (exit 0)")
-	} else {
-		t.Logf("AUR helper returned error for no matches (exit 1): %v", aurMsg.err)
+	if aurMsg.err != nil || len(aurMsg.packages) != 0 || aurMsg.query != "nonexistent-pkg" || len(mock.CapturedCalls()) != 1 {
+		t.Errorf("unexpected no-results response: %+v, calls %q", aurMsg, mock.CapturedCalls())
 	}
 }
 
@@ -217,7 +214,7 @@ func TestGetDashboardDataWithMock(t *testing.T) {
 	setTestRunner(t, mock)
 
 	cfg := DefaultConfig()
-	cmd := getDashboardData(&cfg)
+	cmd := getDashboardDataWithContext(t.Context(), &cfg)
 	msg := cmd()
 
 	dashMsg, ok := msg.(dashboardMsg)
@@ -329,39 +326,19 @@ func TestConfirmationFlow(t *testing.T) {
 }
 
 func TestAURHelperIntegration(t *testing.T) {
-	tests := []struct {
-		helper string
-	}{
-		{"paru"},
-		{"yay"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.helper, func(t *testing.T) {
-			var capturedName string
-			mock := &MockCommandRunner{
-				RunFunc: func(name string, args ...string) ([]byte, error) {
-					capturedName = name
-					return []byte(""), nil
-				},
-			}
-			setTestRunner(t, mock)
-
+	for _, helper := range []string{"paru", "yay"} {
+		t.Run(helper, func(t *testing.T) {
 			cfg := DefaultConfig()
-			cfg.Commands.AurHelper = tt.helper
-
-			// 1. Test search uses helper
-			cmd := searchAUR(&cfg, "pkg")
-			_ = cmd() // Execute the command
-			if capturedName != tt.helper {
-				t.Errorf("expected AUR search to use %q, got %q", tt.helper, capturedName)
+			cfg.Commands.AurHelper = helper
+			search := &MockCommandRunner{}
+			searchAURWithContext(t.Context(), &cfg, "pkg", search)()
+			if got := search.CapturedArgs(); !slices.Equal(got, []string{helper, "-Ss", "-a", "--", "pkg"}) {
+				t.Errorf("unexpected search: %q", got)
 			}
-
-			// 2. Test update check uses helper
-			cmd = checkUpdates(&cfg)
-			_ = cmd()
-			if capturedName != tt.helper {
-				t.Errorf("expected update check to use %q, got %q", tt.helper, capturedName)
+			update := &MockCommandRunner{}
+			checkUpdatesWithContext(t.Context(), &cfg, update)()
+			if got := update.CapturedArgs(); !slices.Equal(got, []string{helper, "-Qu"}) {
+				t.Errorf("unexpected update: %q", got)
 			}
 		})
 	}

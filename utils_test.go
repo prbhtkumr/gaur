@@ -132,48 +132,22 @@ func TestSafeJoinVertical(t *testing.T) {
 }
 
 func TestOverlayCompositingLogic(t *testing.T) {
-	// Simulate the compositing logic used in renderUpdateSelectiveView
-	innerWidth := 40
-	overlayWidth := 20
-	paddingX := (innerWidth - overlayWidth) / 2 // 10
-
-	bgLine := strings.Repeat("x", innerWidth)
-	paneLine := "│" + strings.Repeat("-", overlayWidth-2) + "│"
-
-	// Composite one line logic
-	leftStr := truncateWithAnsi(bgLine, paddingX)
-	if lipgloss.Width(leftStr) < paddingX {
-		leftStr += strings.Repeat(" ", paddingX-lipgloss.Width(leftStr))
+	base := strings.Repeat("x", 40)
+	pane := "│" + strings.Repeat("-", 18) + "│"
+	got := overlayOnBase(base, pane, 40, 1)
+	want := strings.Repeat("x", 10) + pane + strings.Repeat("x", 10)
+	if lipgloss.Width(got) != 40 || stripSGR(got) != want {
+		t.Errorf("composite = %q, want %q", got, want)
 	}
 
-	rightStart := paddingX + overlayWidth
-	rightPartWidth := innerWidth - rightStart
-	rightStr := substringAnsi(bgLine, rightStart)
-	rightStr = truncateWithAnsi(rightStr, rightPartWidth)
-	if lipgloss.Width(rightStr) < rightPartWidth {
-		rightStr += strings.Repeat(" ", rightPartWidth-lipgloss.Width(rightStr))
-	}
-
-	composite := leftStr + paneLine + rightStr
-
-	if lipgloss.Width(composite) != innerWidth {
-		t.Errorf("Composite width = %d, expected %d", lipgloss.Width(composite), innerWidth)
-	}
 }
 func TestMaintainBackground(t *testing.T) {
-	bgColor := lipgloss.Color("235")
-	input := "\x1b[31mRed\x1b[0m Text"
-
-	result := maintainBackground(input, bgColor)
-
-	// Result should contain the background color sequence after the reset
-	if !strings.Contains(result, "\x1b[0m") {
-		t.Error("maintainBackground stripped the reset code")
-	}
-
-	// Ensure it still has the original color code too
-	if !strings.Contains(result, "\x1b[31m") {
-		t.Error("maintainBackground stripped original foreground code")
+	previous := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI256)
+	defer lipgloss.SetColorProfile(previous)
+	got := maintainBackground("\x1b[31mRed\x1b[0m Text", lipgloss.Color("235"))
+	if got != "\x1b[31mRed\x1b[0m\x1b[48;5;235m Text" {
+		t.Errorf("background not restored: %q", got)
 	}
 }
 
@@ -464,5 +438,84 @@ func TestHighlightMatchesConsecutiveRuns(t *testing.T) {
 	resPkg := highlightMatchesWithSourceColor(pkg, []int{6, 7, 8, 9})
 	if lipgloss.Width(resPkg) != len(pkg.Source)+1+len(pkg.Name) {
 		t.Errorf("Width mismatch with source color: got %d, want %d", lipgloss.Width(resPkg), len(pkg.Source)+1+len(pkg.Name))
+	}
+}
+
+func TestUnitConsistency(t *testing.T) {
+	tests := []struct {
+		name     string
+		bytes    int64
+		expected string
+	}{
+		{"0 bytes", 0, "0 B"},
+		{"1023 bytes", 1023, "1023 B"},
+		{"1 KiB", 1024, "1.00 KiB"},
+		{"1 MiB", 1024 * 1024, "1.00 MiB"},
+		{"1 GiB", 1024 * 1024 * 1024, "1.00 GiB"},
+		{"1 TiB", 1024 * 1024 * 1024 * 1024, "1.00 TiB"},
+		{"Random size MiB", 532854931, "508.17 MiB"},
+		{"Random size GiB", 2222645575, "2.07 GiB"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Test formatBytes
+			formatted := formatBytes(tt.bytes)
+			if formatted != tt.expected {
+				t.Errorf("formatBytes(%d) = %q, want %q", tt.bytes, formatted, tt.expected)
+			}
+
+			// Test parseSizeToBytes (Round-trip)
+			parsed := parseSizeToBytes(formatted)
+			// Allow for some floating point precision loss during round-trip if needed,
+			// but here we expect exact or very close.
+			if parsed != tt.bytes {
+				// Special case for our "Random size" which might have float precision issues in the test itself
+				if tt.name == "Random size MiB" || tt.name == "Random size GiB" {
+					diff := parsed - tt.bytes
+					if diff < 0 {
+						diff = -diff
+					}
+					if diff > 1024 { // Allow 1KB error for float tests
+						t.Errorf("parseSizeToBytes(%q) = %d, want %d (diff %d)", formatted, parsed, tt.bytes, diff)
+					}
+				} else {
+					t.Errorf("parseSizeToBytes(%q) = %d, want %d", formatted, parsed, tt.bytes)
+				}
+			}
+		})
+	}
+}
+
+func TestParseVariousUnits(t *testing.T) {
+	tests := []struct {
+		input    string
+		expected int64
+	}{
+		{"500 B", 500},
+		{"1 K", 1024},
+		{"1 KB", 1024},
+		{"1 KiB", 1024},
+		{"1 M", 1024 * 1024},
+		{"1 MB", 1024 * 1024},
+		{"1 MiB", 1024 * 1024},
+		{"1 G", 1024 * 1024 * 1024},
+		{"1 GB", 1024 * 1024 * 1024},
+		{"1 GiB", 1024 * 1024 * 1024},
+		{"1 T", 1024 * 1024 * 1024 * 1024},
+		{"1 TB", 1024 * 1024 * 1024 * 1024},
+		{"1 TiB", 1024 * 1024 * 1024 * 1024},
+		// Case insensitivity
+		{"1 mib", 1024 * 1024},
+		{"1 GIB", 1024 * 1024 * 1024},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			result := parseSizeToBytes(tt.input)
+			if result != tt.expected {
+				t.Errorf("parseSizeToBytes(%q) = %d, want %d", tt.input, result, tt.expected)
+			}
+		})
 	}
 }
