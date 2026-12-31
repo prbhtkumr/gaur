@@ -56,6 +56,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case key.Matches(msg, m.keys.Cancel) || key.Matches(msg, m.keys.Settings):
 				m.saveSettingsToDisk()
 				m.mode = m.previousMode
+				m.syncLoadingState()
 				if m.config.Commands.AurHelper != m.originalHelper {
 					return m, m.refreshAll()
 				}
@@ -327,10 +328,27 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err == nil {
 			m.pendingUpdates = msg.packages
 			m.updatableAll = msg.packages
+			m.filterRequestID++
+			m.filterPending = false
 			if len(msg.packages) == 0 {
 				m.statusMessage = "System is up to date"
 			} else {
 				m.statusMessage = fmt.Sprintf("%d updates available", len(msg.packages))
+			}
+			if m.mode == modeUpdateSelective {
+				if len(m.updatableAll) == 0 {
+					m.filtered = nil
+					m.matchIndices = nil
+					m.selectedIndex = 0
+				} else if m.textInput.Value() != "" {
+					return m, m.performFiltering()
+				} else {
+					m.filtered = m.updatableAll
+					m.matchIndices = nil
+					if m.selectedIndex >= len(m.filtered) {
+						m.selectedIndex = len(m.filtered) - 1
+					}
+				}
 			}
 		} else {
 			m.statusMessage = "Failed to check for updates"
@@ -408,6 +426,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Drop stale filter result if mode, query, or request ID changed while filtering was in-flight
 			return m, nil
 		}
+		m.filterPending = false
 		if m.mode == modeInstall || m.mode == modeUpdateSelective || m.mode == modeCacheSelective {
 			m.filtered = msg.packages
 			m.matchIndices = msg.matchIndices
@@ -447,10 +466,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.mode == modeCacheSelective {
 			allPkgs := cacheHogsToPackages(m.dashboard.AllCacheHogs)
 			query := m.textInput.Value()
-			if query != "" {
+			if query != "" && len(allPkgs) > 0 {
 				return m, m.filterPackagesCmd(modeCacheSelective, allPkgs, query)
 			}
 			m.filterRequestID++
+			m.filterPending = false
 			m.filtered = allPkgs
 			m.matchIndices = nil
 			if len(m.filtered) == 0 {
@@ -624,6 +644,9 @@ func (m *model) packageKey(pkg Package) string {
 }
 
 func (m *model) handleMarking() (tea.Model, tea.Cmd) {
+	if m.filterPending && (m.mode == modeUpdateSelective || m.mode == modeCacheSelective) {
+		return m, nil
+	}
 	pkg := m.selectedPackage()
 	if pkg == nil {
 		return m, nil
@@ -648,6 +671,9 @@ func (m *model) handleMarking() (tea.Model, tea.Cmd) {
 }
 
 func (m *model) handleActionTrigger() (tea.Model, tea.Cmd) {
+	if m.filterPending && (m.mode == modeUpdateSelective || m.mode == modeCacheSelective) {
+		return m, nil
+	}
 	switch m.mode {
 	case modeInstall, modeRemove, modeUpdateSelective:
 		var pkgs []string
@@ -894,7 +920,13 @@ func (m *model) performFiltering() tea.Cmd {
 	if m.mode == modeUpdateSelective {
 		if query == "" {
 			m.filterRequestID++
+			m.filterPending = false
 			m.filtered = m.updatableAll
+			m.matchIndices = nil
+		} else if len(m.updatableAll) == 0 {
+			m.filterRequestID++
+			m.filterPending = false
+			m.filtered = nil
 			m.matchIndices = nil
 		} else {
 			cmds = append(cmds, m.filterPackagesCmd(modeUpdateSelective, m.updatableAll, query))
@@ -904,7 +936,13 @@ func (m *model) performFiltering() tea.Cmd {
 		allPkgs := cacheHogsToPackages(m.dashboard.AllCacheHogs)
 		if query == "" {
 			m.filterRequestID++
+			m.filterPending = false
 			m.filtered = allPkgs
+			m.matchIndices = nil
+		} else if len(allPkgs) == 0 {
+			m.filterRequestID++
+			m.filterPending = false
+			m.filtered = nil
 			m.matchIndices = nil
 		} else {
 			cmds = append(cmds, m.filterPackagesCmd(modeCacheSelective, allPkgs, query))

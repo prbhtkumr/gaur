@@ -50,6 +50,7 @@ type model struct {
 	loadingInstalled      bool
 	loadingUpdates        bool
 	filterRequestID       uint64 // Monotonic ID to drop stale async filter results
+	filterPending         bool   // Whether an async selective filter result is in flight
 	statusMessage         string
 	lastQuery             string
 	lastAURQuery          string // Last query sent to AUR search
@@ -308,6 +309,7 @@ func (m *model) filterPackagesCmd(mode viewMode, packages []Package, query strin
 	snap := append([]Package(nil), packages...)
 	r := m.getRunner()
 	reqID := m.nextFilterRequestID()
+	m.filterPending = true
 	return func() tea.Msg {
 		filtered := fuzzyFilter(snap, query, r)
 		matchIndices := computeAllMatchIndices(filtered, query)
@@ -329,6 +331,14 @@ func (m *model) refreshAll() tea.Cmd {
 	m.loadingUpdates = true
 	m.syncLoadingState()
 	m.pendingUpdates = nil
+	m.updatableAll = nil
+	if m.mode == modeUpdateSelective {
+		m.filterRequestID++
+		m.filterPending = false
+		m.filtered = nil
+		m.matchIndices = nil
+		m.selectedIndex = 0
+	}
 	m.detailsCache = make(map[string]string)
 	m.detailsCacheOrder = nil
 	return tea.Batch(
@@ -356,6 +366,7 @@ func (m *model) resetAURSearch() {
 func (m *model) resetSearchState() {
 	m.resetAURSearch()
 	m.filterRequestID++
+	m.filterPending = false
 	m.textInput.SetValue("")
 	m.lastQuery = ""
 }

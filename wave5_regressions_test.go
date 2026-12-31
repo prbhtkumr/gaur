@@ -341,3 +341,179 @@ func TestWave5_AURSearchMsgIgnoresRepoPrefix(t *testing.T) {
 		t.Fatalf("expected empty searchStatus for repo: prefix, got %q", m.searchStatus)
 	}
 }
+
+func TestWave5_FilterPendingBlocksStaleSelectiveActions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode viewMode
+	}{
+		{name: "modeUpdateSelective", mode: modeUpdateSelective},
+		{name: "modeCacheSelective", mode: modeCacheSelective},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testModel(t, tc.mode, DefaultConfig())
+			m.runner = &MockCommandRunner{
+				RunWithInputContextFunc: func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+					return []byte("0\tnew-pkg\n"), nil
+				},
+			}
+			stalePkg := Package{Name: "stale-pkg", Source: "extra", SizeBytes: 512}
+			newPkg := Package{Name: "new-pkg", Source: "extra", SizeBytes: 1024}
+			if tc.mode == modeUpdateSelective {
+				m.updatableAll = []Package{newPkg}
+			} else {
+				m.dashboard.AllCacheHogs = []PackageSize{{Name: "new-pkg", SizeBytes: 1024}}
+			}
+			m.filtered = []Package{stalePkg}
+			m.selectedIndex = 0
+			m.textInput.Focus()
+			m.textInput.SetValue("new")
+
+			filterCmd := m.performFiltering()
+			if filterCmd == nil {
+				t.Fatal("expected async filter cmd")
+			}
+			if !m.filterPending {
+				t.Fatal("expected filterPending=true while async filter is in flight")
+			}
+
+			// While filter is in flight, Tab and Enter must not mark or confirm stale rows.
+			res, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+			m = res.(*model)
+			if len(m.markedPackages) != 0 {
+				t.Fatalf("expected no stale package marked while filterPending, got %v", m.markedPackages)
+			}
+			res, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			m = res.(*model)
+			if m.showConfirmation {
+				t.Fatalf("expected confirmation not opened on stale rows while filterPending (pkgs=%v)", m.confirmPackages)
+			}
+
+			// Once filterResultMsg arrives, filterPending clears and Tab/Enter act on new-pkg.
+			res, _ = m.Update(filterCmd())
+			m = res.(*model)
+			if m.filterPending {
+				t.Fatal("expected filterPending=false after matching filterResultMsg")
+			}
+			res, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+			m = res.(*model)
+			if !m.markedPackages["new-pkg"] || m.markedPackages["stale-pkg"] {
+				t.Fatalf("expected only new-pkg marked after filter resolved, got %v", m.markedPackages)
+			}
+			res, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			m = res.(*model)
+			if !m.showConfirmation || len(m.confirmPackages) != 1 || m.confirmPackages[0] != "new-pkg" {
+				t.Fatalf("expected confirmation for [new-pkg], got show=%v pkgs=%v", m.showConfirmation, m.confirmPackages)
+			}
+		})
+	}
+}
+
+func TestWave5_UpdateCheckMsgInvalidatesStaleFilterAndRebuilds(t *testing.T) {
+	t.Run("non_empty_refresh_drops_stale_filter", func(t *testing.T) {
+		m := testModel(t, modeUpdateSelective, DefaultConfig())
+		m.runner = &MockCommandRunner{
+			RunWithInputContextFunc: func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+				if strings.Contains(input, "old-pkg") {
+					return []byte("0\told-pkg\n"), nil
+				}
+				return []byte("0\tcurrent-pkg\n"), nil
+			},
+		}
+		m.updatableAll = []Package{{Name: "old-pkg", Source: "extra"}}
+		m.filtered = m.updatableAll
+		m.textInput.SetValue("pkg")
+
+		staleCmd := m.performFiltering()
+		staleMsg := staleCmd().(filterResultMsg)
+
+		// Deliver fresh updateCheckMsg containing only current-pkg.
+		res, cmd := m.Update(updateCheckMsg{
+			packages: []Package{{Name: "current-pkg", Source: "core"}},
+		})
+		m = res.(*model)
+		if cmd == nil {
+			t.Fatal("expected updateCheckMsg with active query to reschedule filtering")
+		}
+
+		// Stale filterResultMsg from before updateCheckMsg must be dropped.
+		res, _ = m.Update(staleMsg)
+		m = res.(*model)
+		if !m.filterPending {
+			t.Fatal("expected stale filterResultMsg not to clear active filterPending")
+		}
+
+		// Deliver fresh filterResultMsg; only current-pkg should be selectable.
+		res, _ = m.Update(cmd())
+		m = res.(*model)
+		if len(m.filtered) != 1 || m.filtered[0].Name != "current-pkg" {
+			t.Fatalf("expected only current-pkg selectable, got %+v", m.filtered)
+		}
+	})
+
+	t.Run("empty_refresh_clears_selectable_updates_and_drops_stale_filter", func(t *testing.T) {
+		m := testModel(t, modeUpdateSelective, DefaultConfig())
+		m.runner = &MockCommandRunner{
+			RunWithInputContextFunc: func(ctx context.Context, input, name string, args ...string) ([]byte, error) {
+				return []byte("0\told-pkg\n"), nil
+			},
+		}
+		m.updatableAll = []Package{{Name: "old-pkg", Source: "extra"}}
+		m.filtered = m.updatableAll
+		m.selectedIndex = 0
+		m.textInput.SetValue("old")
+
+		staleMsg := m.performFiltering()().(filterResultMsg)
+
+		// Deliver empty updateCheckMsg.
+		res, cmd := m.Update(updateCheckMsg{packages: nil})
+		m = res.(*model)
+		if cmd != nil {
+			t.Fatalf("expected nil cmd on empty updateCheckMsg, got %v", cmd)
+		}
+		if len(m.filtered) != 0 || len(m.updatableAll) != 0 || m.filterPending {
+			t.Fatalf("expected empty selectable updates and filterPending=false, got filtered=%+v updatableAll=%+v pending=%v",
+				m.filtered, m.updatableAll, m.filterPending)
+		}
+
+		// Prior stale filterResultMsg must not repopulate m.filtered.
+		res, _ = m.Update(staleMsg)
+		m = res.(*model)
+		if len(m.filtered) != 0 {
+			t.Fatalf("expected stale filterResultMsg dropped after empty updateCheckMsg, got %+v", m.filtered)
+		}
+	})
+
+	t.Run("refreshAll_clears_updatableAll", func(t *testing.T) {
+		m := testModel(t, modeUpdateSelective, DefaultConfig())
+		m.updatableAll = []Package{{Name: "old-pkg", Source: "extra"}}
+		m.filtered = m.updatableAll
+		m.filterPending = true
+		m.selectedIndex = 2
+
+		_ = m.refreshAll()
+		if len(m.updatableAll) != 0 || len(m.filtered) != 0 || m.filterPending || m.selectedIndex != 0 {
+			t.Fatalf("expected refreshAll to clear updatableAll/filtered/filterPending/selectedIndex, got updatableAll=%v filtered=%v pending=%v idx=%d",
+				m.updatableAll, m.filtered, m.filterPending, m.selectedIndex)
+		}
+	})
+}
+
+func TestWave5_ExitSettingsSyncsLoadingState(t *testing.T) {
+	m := testModel(t, modeInstall, DefaultConfig())
+	m.loadingRepo = false
+	m.loadingDashboard = true
+	m.loading = true
+	m.previousMode = modeInstall
+	m.mode = modeSettings
+	m.originalHelper = m.config.Commands.AurHelper
+
+	res, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = res.(*model)
+	if cmd != nil {
+		t.Fatalf("expected nil cmd when AUR helper unchanged, got %v", cmd)
+	}
+	if m.mode != modeInstall || m.loading {
+		t.Fatalf("expected exiting settings to restore modeInstall and sync loading=false, got mode=%v loading=%v", m.mode, m.loading)
+	}
+}
