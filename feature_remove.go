@@ -82,7 +82,12 @@ func parseInstalledPackagesWithContext(ctx context.Context, output string, r ...
 		}
 	}
 
-	if foreignPkgs, err := queryPackageSet(ctx, activeRunner, "-Qm"); err == nil {
+	if foreignPkgs, err := queryPackageSet(ctx, activeRunner, "-Qm"); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		LogWarn("REMOVE", "Failed to query foreign packages (-Qm): %v", err)
+	} else {
 		for i := range packages {
 			if foreignPkgs[packages[i].Name] {
 				packages[i].Source = "aur"
@@ -90,13 +95,23 @@ func parseInstalledPackagesWithContext(ctx context.Context, output string, r ...
 		}
 	}
 
-	if explicitPkgs, err := queryPackageSet(ctx, activeRunner, "-Qe"); err == nil {
+	if explicitPkgs, err := queryPackageSet(ctx, activeRunner, "-Qe"); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		LogWarn("REMOVE", "Failed to query explicit packages (-Qe): %v", err)
+	} else {
 		for i := range packages {
 			packages[i].Explicit = explicitPkgs[packages[i].Name]
 		}
 	}
 
-	if orphanPkgs, err := queryPackageSet(ctx, activeRunner, "-Qdt"); err == nil {
+	if orphanPkgs, err := queryPackageSet(ctx, activeRunner, "-Qdt"); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		LogWarn("REMOVE", "Failed to query orphan packages (-Qdt): %v", err)
+	} else {
 		for i := range packages {
 			packages[i].Orphan = orphanPkgs[packages[i].Name]
 		}
@@ -157,6 +172,7 @@ func (m *model) filterInstalledPackages(query string) {
 // filterInstalledPackagesCmd executes fuzzy filtering asynchronously in a tea.Cmd to keep UI responsive.
 func (m *model) filterInstalledPackagesCmd(query string) tea.Cmd {
 	installedSnap := append([]Package(nil), m.installed...)
+	reqID := m.nextFilterRequestID()
 	snapshot := model{
 		installed: installedSnap,
 		runner:    m.getRunner(),
@@ -165,6 +181,7 @@ func (m *model) filterInstalledPackagesCmd(query string) tea.Cmd {
 	return func() tea.Msg {
 		filtered, matchIndices := snapshot.computeFilterInstalledPackages(query)
 		return filterResultMsg{
+			id:           reqID,
 			query:        query,
 			mode:         modeRemove,
 			packages:     filtered,

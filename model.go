@@ -45,6 +45,11 @@ type model struct {
 	width                 int
 	height                int
 	loading               bool
+	loadingDashboard      bool
+	loadingRepo           bool
+	loadingInstalled      bool
+	loadingUpdates        bool
+	filterRequestID       uint64 // Monotonic ID to drop stale async filter results
 	statusMessage         string
 	lastQuery             string
 	lastAURQuery          string // Last query sent to AUR search
@@ -124,10 +129,19 @@ func initialModel(initialMode viewMode, cfg Config, tl *ThemeLoader, r ...Comman
 		detailsCache:   make(map[string]string),
 		selectedIndex:  0,
 		mode:           initialMode,
-		loading:        true,
+		loadingRepo:    true,
+		loadingInstalled: true,
 		spinner:        s,
 		mirrorConfig:   DefaultMirrorConfig(),
 	}
+
+	switch initialMode {
+	case modeDashboard:
+		m.loadingDashboard = true
+	case modeUpdate:
+		m.loadingUpdates = true
+	}
+	m.syncLoadingState()
 
 	m.updatePlaceholder()
 	m.statusMessage = "Loading package database..."
@@ -267,9 +281,53 @@ func (m *model) cachePackageDetails(pkgName, details string) {
 	m.detailsCache[pkgName] = details
 }
 
+// syncLoadingState derives m.loading from the active mode's per-domain loading flag.
+func (m *model) syncLoadingState() {
+	switch m.mode {
+	case modeDashboard, modeCacheMenu, modeCacheSelective:
+		m.loading = m.loadingDashboard
+	case modeInstall:
+		m.loading = m.loadingRepo
+	case modeRemove:
+		m.loading = m.loadingInstalled
+	case modeUpdate, modeUpdateSelective:
+		m.loading = m.loadingUpdates
+	default:
+		m.loading = m.loadingDashboard || m.loadingRepo || m.loadingInstalled || m.loadingUpdates
+	}
+}
+
+// nextFilterRequestID increments and returns a monotonic ID for async filter results.
+func (m *model) nextFilterRequestID() uint64 {
+	m.filterRequestID++
+	return m.filterRequestID
+}
+
+// filterPackagesCmd executes fuzzy filtering asynchronously for a snapshotted package list.
+func (m *model) filterPackagesCmd(mode viewMode, packages []Package, query string) tea.Cmd {
+	snap := append([]Package(nil), packages...)
+	r := m.getRunner()
+	reqID := m.nextFilterRequestID()
+	return func() tea.Msg {
+		filtered := fuzzyFilter(snap, query, r)
+		matchIndices := computeAllMatchIndices(filtered, query)
+		return filterResultMsg{
+			id:           reqID,
+			query:        query,
+			mode:         mode,
+			packages:     filtered,
+			matchIndices: matchIndices,
+		}
+	}
+}
+
 // refreshAll triggers a full refresh of all system data
 func (m *model) refreshAll() tea.Cmd {
-	m.loading = true
+	m.loadingDashboard = true
+	m.loadingRepo = true
+	m.loadingInstalled = true
+	m.loadingUpdates = true
+	m.syncLoadingState()
 	m.pendingUpdates = nil
 	m.detailsCache = make(map[string]string)
 	m.detailsCacheOrder = nil
@@ -297,6 +355,7 @@ func (m *model) resetAURSearch() {
 
 func (m *model) resetSearchState() {
 	m.resetAURSearch()
+	m.filterRequestID++
 	m.textInput.SetValue("")
 	m.lastQuery = ""
 }
@@ -367,27 +426,31 @@ func (m *model) switchToMode(target viewMode) tea.Cmd {
 	switch target {
 	case modeDashboard:
 		m.mode = modeDashboard
-		m.loading = true
+		m.loadingDashboard = true
 		m.resetState()
+		m.syncLoadingState()
 		return getDashboardDataWithContext(m.getContext(), &m.config, m.getRunner())
 	case modeInstall:
 		if m.mode != modeInstall {
 			m.mode = modeInstall
 			m.resetState()
 			m.textInput.Focus()
+			m.syncLoadingState()
 		}
 		return nil
 	case modeUpdate:
 		m.mode = modeUpdate
 		m.resetState()
-		m.loading = true
+		m.loadingUpdates = true
+		m.syncLoadingState()
 		m.pendingUpdates = nil
 		return syncRepositoriesInTerminal(m)
 	case modeRemove:
 		if m.mode != modeRemove {
 			m.mode = modeRemove
 			m.resetState()
-			m.loading = true
+			m.loadingInstalled = true
+			m.syncLoadingState()
 			m.statusMessage = "Refreshing installed packages..."
 			return getInstalledPackagesWithContext(m.getContext(), m.getRunner())
 		}

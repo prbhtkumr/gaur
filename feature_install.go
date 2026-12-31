@@ -104,6 +104,7 @@ func (m *model) filterAllPackages(query string) {
 func (m *model) filterAllPackagesCmd(query string) tea.Cmd {
 	repoSnap := append([]Package(nil), m.repoPackages...)
 	aurSnap := append([]Package(nil), m.aurPackages...)
+	reqID := m.nextFilterRequestID()
 	snapshot := model{
 		repoPackages: repoSnap,
 		aurPackages:  aurSnap,
@@ -113,6 +114,7 @@ func (m *model) filterAllPackagesCmd(query string) tea.Cmd {
 	return func() tea.Msg {
 		filtered, matchIndices := snapshot.computeFilterAllPackages(query)
 		return filterResultMsg{
+			id:           reqID,
 			query:        query,
 			mode:         modeInstall,
 			packages:     filtered,

@@ -218,11 +218,14 @@ func (l *Logger) GetLevel() LogLevel {
 }
 
 func (l *Logger) writeLog(level LogLevel, category string, format string, args ...interface{}) {
-	if l == nil || !l.enabled || level > l.level {
+	if l == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if !l.enabled || level > l.level {
+		return
+	}
 	l.writeLogLocked(level, category, format, args...)
 }
 

@@ -84,12 +84,19 @@ func LoadConfig() (Config, error) {
 	}
 
 	// Ensure config file exists, if not write default (use Lstat so symlinks are not overwritten)
-	if _, err := os.Lstat(cleanPath); os.IsNotExist(err) {
+	lfi, err := os.Lstat(cleanPath)
+	if os.IsNotExist(err) {
 		cfg := DefaultConfig()
 		if err := saveConfig(cleanPath, cfg); err != nil {
 			return cfg, nil // Return default even if save fails
 		}
 		return cfg, nil
+	}
+	if err != nil {
+		return DefaultConfig(), err
+	}
+	if !lfi.Mode().IsRegular() {
+		return DefaultConfig(), fmt.Errorf("config file must be a regular file")
 	}
 
 	// Read and parse using the cleaned path, rejecting symlinks, non-regular files, and oversized files

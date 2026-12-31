@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -593,7 +595,11 @@ func (tl *ThemeLoader) ExportDefaults(destDir string) error {
 }
 
 func writeFileAtomicInRoot(root *os.Root, name string, data []byte, perm os.FileMode) error {
-	tmpName := fmt.Sprintf(".%s.tmp-%d", name, os.Getpid())
+	var randBytes [8]byte
+	if _, err := rand.Read(randBytes[:]); err != nil {
+		return err
+	}
+	tmpName := fmt.Sprintf(".%s.tmp-%d-%s", name, os.Getpid(), hex.EncodeToString(randBytes[:]))
 	defer func() {
 		_ = root.Remove(tmpName)
 	}()

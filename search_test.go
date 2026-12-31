@@ -323,7 +323,7 @@ func TestRemoveFilters(t *testing.T) {
 }
 
 func TestHighlightingLogic(t *testing.T) {
-	// Test case 1: Verify that performFiltering populates matchIndices in UpdateSelective mode
+	// Test case 1: Verify that performFiltering asynchronously populates matchIndices in UpdateSelective mode
 	t.Run("UpdateSelective populates matchIndices", func(t *testing.T) {
 		m := testModel(t, modeUpdateSelective, DefaultConfig())
 		m.updatableAll = []Package{
@@ -332,7 +332,13 @@ func TestHighlightingLogic(t *testing.T) {
 		}
 		m.textInput.SetValue("vim")
 
-		m.performFiltering()
+		cmd := m.performFiltering()
+		if cmd == nil {
+			t.Fatal("expected async filter cmd for UpdateSelective")
+		}
+		msg := cmd()
+		res, _ := m.Update(msg)
+		m = res.(*model)
 
 		if len(m.filtered) == 0 {
 			t.Errorf("Filtered list is empty, expected matches for 'vim'")
@@ -345,7 +351,7 @@ func TestHighlightingLogic(t *testing.T) {
 		}
 	})
 
-	// Test case 2: Verify that performFiltering populates matchIndices in CacheSelective mode
+	// Test case 2: Verify that performFiltering asynchronously populates matchIndices in CacheSelective mode
 	t.Run("CacheSelective populates matchIndices", func(t *testing.T) {
 		m := testModel(t, modeCacheSelective, DefaultConfig())
 		m.dashboard.AllCacheHogs = []PackageSize{
@@ -354,7 +360,13 @@ func TestHighlightingLogic(t *testing.T) {
 		}
 		m.textInput.SetValue("vim")
 
-		m.performFiltering()
+		cmd := m.performFiltering()
+		if cmd == nil {
+			t.Fatal("expected async filter cmd for CacheSelective")
+		}
+		msg := cmd()
+		res, _ := m.Update(msg)
+		m = res.(*model)
 
 		if len(m.filtered) == 0 {
 			t.Errorf("Filtered list is empty, expected matches for 'vim'")

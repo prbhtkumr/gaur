@@ -41,7 +41,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if msg.String() == "ctrl+r" && m.mode == modeDashboard {
-			m.loading = true
+			m.loadingDashboard = true
+			m.syncLoadingState()
 			m.statusMessage = "Refreshing dashboard..."
 			return m, getDashboardDataWithContext(m.getContext(), &m.config, m.getRunner())
 		}
@@ -223,10 +224,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.textInput.SetValue(msg.String() + ":")
 
 				if len(m.installed) > 0 {
-					m.loading = false
+					m.loadingInstalled = false
+					m.syncLoadingState()
 					return m, m.performFiltering()
 				}
-				m.loading = true
+				m.loadingInstalled = true
+				m.syncLoadingState()
 				return m, getInstalledPackagesWithContext(m.getContext(), m.getRunner())
 			}
 		case key.Matches(msg, m.keys.DashboardMode):
@@ -280,7 +283,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.recalculateTextInputWidth()
 
 	case repoPackagesMsg:
-		m.loading = false
+		m.loadingRepo = false
+		m.syncLoadingState()
 		if msg.err == nil {
 			m.repoPackages = msg.packages
 			m.statusMessage = fmt.Sprintf("Loaded %d packages", len(msg.packages))
@@ -294,7 +298,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusMessage = "Sync completed successfully"
 			return m, m.refreshAll()
 		}
-		m.loading = false
+		m.loadingUpdates = false
+		m.syncLoadingState()
 		m.statusMessage = "Sync failed"
 		m.showErrorOverlay = true
 		m.errorTitle = "Repository Sync Failed"
@@ -315,7 +320,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.confirmType = confirmRemoveOrphans
 
 	case updateCheckMsg:
-		m.loading = false
+		m.loadingUpdates = false
+		m.syncLoadingState()
 		m.updateScrollOffset = 0
 		m.maxUpdateScroll = 0
 		if msg.err == nil {
@@ -341,7 +347,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.aurCancelFunc = nil
 		query := m.textInput.Value()
 		repoFilters, searchQuery := parseRepoFilter(query)
-		shouldSearchAUR := len(repoFilters) == 0 || repoFilters["aur"]
+		shouldSearchAUR := repoFilters["aur"] || (len(repoFilters) == 0 && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "repo:"))
 
 		if msg.err == nil {
 			m.searchError = false
@@ -398,8 +404,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case filterResultMsg:
-		if msg.mode != m.mode || msg.query != m.textInput.Value() {
-			// Drop stale filter result if mode or query changed while filtering was in-flight
+		if msg.mode != m.mode || msg.query != m.textInput.Value() || (msg.id != 0 && msg.id != m.filterRequestID) {
+			// Drop stale filter result if mode, query, or request ID changed while filtering was in-flight
 			return m, nil
 		}
 		if m.mode == modeInstall || m.mode == modeUpdateSelective || m.mode == modeCacheSelective {
@@ -409,13 +415,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.filteredInstalled = msg.packages
 			m.matchIndices = msg.matchIndices
 		}
-		if m.selectedIndex >= len(m.currentPackageList()) {
+		if pkgLen := len(m.currentPackageList()); pkgLen == 0 {
 			m.selectedIndex = 0
+		} else if m.selectedIndex >= pkgLen {
+			m.selectedIndex = pkgLen - 1
 		}
 		return m, m.ensureDetailsLoaded(m.selectedPackage())
 
 	case installedPackagesMsg:
-		m.loading = false
+		m.loadingInstalled = false
+		m.syncLoadingState()
 		if msg.err == nil {
 			m.installed = msg.packages
 			// Always initialize the filtered list so it's ready even if we aren't in remove mode yet
@@ -427,7 +436,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case dashboardMsg:
-		m.loading = false
+		m.loadingDashboard = false
+		m.syncLoadingState()
 		m.dashboard = msg.data
 		if msg.err != nil {
 			LogError("DASHBOARD", "Partial dashboard load error: %v", msg.err)
@@ -435,12 +445,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// If we are in selective cache mode, we need to update our list from the fresh dashboard data
 		if m.mode == modeCacheSelective {
-			m.filtered = cacheHogsToPackages(m.dashboard.AllCacheHogs)
-			// Re-apply search filter if there was one
-			if m.textInput.Value() != "" {
-				m.filtered = fuzzyFilter(m.filtered, m.textInput.Value(), m.getRunner())
-				m.matchIndices = computeAllMatchIndices(m.filtered, m.textInput.Value())
+			allPkgs := cacheHogsToPackages(m.dashboard.AllCacheHogs)
+			query := m.textInput.Value()
+			if query != "" {
+				return m, m.filterPackagesCmd(modeCacheSelective, allPkgs, query)
 			}
+			m.filterRequestID++
+			m.filtered = allPkgs
+			m.matchIndices = nil
 			if len(m.filtered) == 0 {
 				m.selectedIndex = 0
 			} else if m.selectedIndex >= len(m.filtered) {
@@ -501,7 +513,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusMessage = "Mirrors updated successfully"
 			LogInfo("MIRROR", "Mirror update completed successfully")
 			// Refresh updates after mirror change
-			m.loading = true
+			m.loadingUpdates = true
+			m.syncLoadingState()
 			return m, syncRepositoriesInTerminal(m)
 		}
 	}
@@ -862,6 +875,7 @@ func (m *model) performFiltering() tea.Cmd {
 		}
 
 		if query == "" {
+			m.filterRequestID++
 			m.filtered = []Package{}
 			m.matchIndices = nil
 		} else {
@@ -870,6 +884,7 @@ func (m *model) performFiltering() tea.Cmd {
 	}
 	if m.mode == modeRemove {
 		if query == "" {
+			m.filterRequestID++
 			m.filteredInstalled = m.installed
 			m.matchIndices = nil
 		} else {
@@ -878,26 +893,26 @@ func (m *model) performFiltering() tea.Cmd {
 	}
 	if m.mode == modeUpdateSelective {
 		if query == "" {
+			m.filterRequestID++
 			m.filtered = m.updatableAll
 			m.matchIndices = nil
 		} else {
-			m.filtered = fuzzyFilter(m.updatableAll, query, m.getRunner())
-			m.matchIndices = computeAllMatchIndices(m.filtered, query)
+			cmds = append(cmds, m.filterPackagesCmd(modeUpdateSelective, m.updatableAll, query))
 		}
 	}
 	if m.mode == modeCacheSelective {
 		allPkgs := cacheHogsToPackages(m.dashboard.AllCacheHogs)
 		if query == "" {
+			m.filterRequestID++
 			m.filtered = allPkgs
 			m.matchIndices = nil
 		} else {
-			m.filtered = fuzzyFilter(allPkgs, query, m.getRunner())
-			m.matchIndices = computeAllMatchIndices(m.filtered, query)
+			cmds = append(cmds, m.filterPackagesCmd(modeCacheSelective, allPkgs, query))
 		}
 	}
 
-	// Fetch details for the first item automatically if list is not empty (for synchronous modes or empty query)
-	if query == "" || m.mode == modeUpdateSelective || m.mode == modeCacheSelective {
+	// Fetch details for the first item automatically when query is empty (synchronous reset)
+	if query == "" {
 		if cmd := m.ensureDetailsLoaded(m.selectedPackage()); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -1008,6 +1023,11 @@ func (m *model) handleExecComplete(msg execCompleteMsg) (tea.Model, tea.Cmd) {
 		m.showErrorOverlay = true
 		m.errorTitle = "Operation Failed"
 		m.errorMessage = sanitizeUntrusted(msg.err.Error())
+		if msg.operation == confirmCleanSelective {
+			m.resetSelectionPanel()
+			m.cacheToFree = 0
+			return m, m.refreshAll()
+		}
 		return m, nil
 	}
 

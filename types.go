@@ -168,6 +168,7 @@ func (r RealCommandRunner) RunWithStderrScan(ctx context.Context, name string, o
 
 // filterResultMsg is delivered asynchronously after fuzzy filtering finishes.
 type filterResultMsg struct {
+	id           uint64
 	query        string
 	mode         viewMode
 	packages     []Package

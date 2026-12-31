@@ -24,7 +24,7 @@ func TestCustomRepoSandbox(t *testing.T) {
 		return cmd.CombinedOutput()
 	}
 	if out, err := sandbox("true"); err != nil {
-		if strings.Contains(string(out), "namespace") || strings.Contains(string(out), "Operation not permitted") {
+		if strings.Contains(string(out), "namespace") || strings.Contains(string(out), "Operation not permitted") || strings.Contains(string(out), "Permission denied") {
 			t.Skipf("user namespaces unavailable: %s", out)
 		}
 		t.Fatalf("sandbox probe: %v: %s", err, out)
