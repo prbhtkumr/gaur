@@ -51,7 +51,7 @@ func main() {
 	if *listThemesFlag {
 		fmt.Println("Available themes:")
 		for _, name := range themeLoader.ListThemes() {
-			fmt.Printf("  - %s\n", name)
+			fmt.Printf("  - %s\n", sanitizeUntrusted(name))
 		}
 		return
 	}
@@ -116,9 +116,9 @@ func main() {
 			setTheme(theme)
 			LogDebug("STARTUP", "Theme set to: %s", theme.Name)
 		} else if *themeFlag != "" {
-			fmt.Printf("Unknown theme: %s\nAvailable themes:\n", *themeFlag)
+			fmt.Fprintf(os.Stderr, "Unknown theme: %s\nAvailable themes:\n", sanitizeUntrusted(*themeFlag))
 			for _, name := range themeLoader.ListThemes() {
-				fmt.Printf("  - %s\n", name)
+				fmt.Fprintf(os.Stderr, "  - %s\n", sanitizeUntrusted(name))
 			}
 			os.Exit(1)
 		} else {

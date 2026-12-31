@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"sort"
 	"strings"
 
@@ -30,8 +31,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// 1. Global Intercepts (Highest Priority)
 		if key.Matches(msg, m.keys.Quit) {
-			// 'q' should only quit if input is not focused
-			if !m.textInput.Focused() {
+			// 'q' should only quit if input is not focused and no mirror update is running
+			if !m.textInput.Focused() && !m.mirrorUpdating {
 				if m.cancelFunc != nil {
 					m.cancelFunc()
 				}
@@ -200,10 +201,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case msg.String() == "R":
 			if m.mode == modeDashboard && !m.loading && m.dashboard.Orphans > 0 {
-				orphanList, _ := m.getRunner().Run(m.config.Commands.AurHelper, "-Qdtq")
-				m.confirmPackages = strings.Fields(string(orphanList))
-				m.showConfirmation = true
-				m.confirmType = confirmRemoveOrphans
+				ctx := m.getContext()
+				activeRunner := m.getRunner()
+				helper := GetAurDriver(m.config.Commands.AurHelper).Name()
+				return m, func() tea.Msg {
+					out, err := activeRunner.RunContext(ctx, helper, "-Qdtq")
+					if err != nil {
+						if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 && len(out) == 0 {
+							return orphanListMsg{packages: nil, err: nil}
+						}
+						return orphanListMsg{err: err}
+					}
+					valid, _ := sanitizePackageNames(strings.Fields(string(out)))
+					return orphanListMsg{packages: valid}
+				}
 			}
 		case msg.String() == "t", msg.String() == "e", msg.String() == "f", msg.String() == "o":
 			if m.mode == modeDashboard && !m.loading {
@@ -289,8 +300,24 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.errorTitle = "Repository Sync Failed"
 		m.errorMessage = sanitizeUntrusted(msg.err.Error())
 
+	case orphanListMsg:
+		if msg.err != nil {
+			LogError("ORPHAN", "Failed to list orphans: %v", msg.err)
+			m.statusMessage = sanitizeUntrusted(fmt.Sprintf("Failed to list orphans: %s", simplifyErrorMessage(msg.err.Error())))
+			return m, nil
+		}
+		if len(msg.packages) == 0 {
+			m.statusMessage = "No orphan packages found"
+			return m, nil
+		}
+		m.confirmPackages = msg.packages
+		m.showConfirmation = true
+		m.confirmType = confirmRemoveOrphans
+
 	case updateCheckMsg:
 		m.loading = false
+		m.updateScrollOffset = 0
+		m.maxUpdateScroll = 0
 		if msg.err == nil {
 			m.pendingUpdates = msg.packages
 			m.updatableAll = msg.packages
@@ -307,6 +334,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case aurSearchMsg:
+		if msg.id != 0 && msg.id != m.aurSearchID {
+			return m, nil
+		}
 		m.searchingAUR = false
 		m.aurCancelFunc = nil
 		query := m.textInput.Value()
@@ -355,6 +385,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case debounceTickMsg:
+		if m.mode != modeInstall && m.mode != modeRemove && m.mode != modeUpdateSelective {
+			return m, nil
+		}
 		if msg.packageName == m.pendingDetailsPackage {
 			m.detailsForPackage = msg.packageName
 			pkg := m.getPackageByName(msg.packageName)
@@ -395,19 +428,26 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case dashboardMsg:
 		m.loading = false
-		if msg.err == nil {
-			m.dashboard = msg.data
-			// If we are in selective cache mode, we need to update our list from the fresh dashboard data
-			if m.mode == modeCacheSelective {
-				m.filtered = make([]Package, len(m.dashboard.AllCacheHogs))
-				for i, h := range m.dashboard.AllCacheHogs {
-					m.filtered[i] = Package{Name: h.Name, Size: h.Size, SizeBytes: h.SizeBytes}
-				}
-				// Re-apply search filter if there was one
-				if m.textInput.Value() != "" {
-					m.filtered = fuzzyFilter(m.filtered, m.textInput.Value(), m.getRunner())
-					m.matchIndices = computeAllMatchIndices(m.filtered, m.textInput.Value())
-				}
+		m.dashboard = msg.data
+		if msg.err != nil {
+			LogError("DASHBOARD", "Partial dashboard load error: %v", msg.err)
+			m.statusMessage = sanitizeUntrusted(fmt.Sprintf("Dashboard loaded with errors: %s", simplifyErrorMessage(msg.err.Error())))
+		}
+		// If we are in selective cache mode, we need to update our list from the fresh dashboard data
+		if m.mode == modeCacheSelective {
+			m.filtered = make([]Package, len(m.dashboard.AllCacheHogs))
+			for i, h := range m.dashboard.AllCacheHogs {
+				m.filtered[i] = Package{Name: h.Name, Size: h.Size, SizeBytes: h.SizeBytes}
+			}
+			// Re-apply search filter if there was one
+			if m.textInput.Value() != "" {
+				m.filtered = fuzzyFilter(m.filtered, m.textInput.Value(), m.getRunner())
+				m.matchIndices = computeAllMatchIndices(m.filtered, m.textInput.Value())
+			}
+			if len(m.filtered) == 0 {
+				m.selectedIndex = 0
+			} else if m.selectedIndex >= len(m.filtered) {
+				m.selectedIndex = len(m.filtered) - 1
 			}
 		}
 
@@ -446,17 +486,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		LogInfo("MIRROR", "Sudo credentials acquired, executing mirror update")
-		return m, executeMirrorUpdate(m.mirrorConfig, m.getRunner())
+		return m, executeMirrorUpdateWithContext(m.getContext(), m.mirrorConfig, m.getRunner())
 
 	case mirrorProgressMsg:
 		m.mirrorProgressCurrent = msg.current
 		m.mirrorProgressTotal = msg.total
-		return m, waitForMirrorProgress(msg.ch)
+		return m, waitForMirrorProgressWithContext(m.getContext(), msg.ch)
 
 	case mirrorUpdateMsg:
 		m.mirrorUpdating = false
 		if msg.err != nil {
-			m.mirrorError = msg.err.Error()
+			m.mirrorError = sanitizeUntrusted(msg.err.Error())
 			LogError("MIRROR", "Mirror update failed: %v", msg.err)
 		} else {
 			m.showMirrorOverlay = false
@@ -510,7 +550,7 @@ func (m *model) handleNavigation(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "pgup":
 			m.updateScrollOffset = 0
 		case "pgdown":
-			m.updateScrollOffset = len(m.pendingUpdates) - 1
+			m.updateScrollOffset = max(0, len(m.pendingUpdates)-1)
 		}
 		return m, nil
 	}
@@ -529,10 +569,10 @@ func (m *model) handleNavigation(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		jump = 10
 	}
 
-	// For bottom-up menus (modeInstall, modeRemove, modeUpdateSelective), navigation is inverted:
+	// For bottom-up menus (modeInstall, modeRemove, modeUpdateSelective, modeCacheSelective), navigation is inverted:
 	// - Visual "up" (pressing up arrow) should increase index (move toward higher indices shown at top)
 	// - Visual "down" (pressing down arrow) should decrease index (move toward lower indices shown at bottom)
-	isBottomUpMenu := m.mode == modeInstall || m.mode == modeRemove || m.mode == modeUpdateSelective
+	isBottomUpMenu := m.mode == modeInstall || m.mode == modeRemove || m.mode == modeUpdateSelective || m.mode == modeCacheSelective
 	if isBottomUpMenu {
 		// Invert navigation for bottom-up rendering
 		if key == "up" || key == "k" || key == "pgup" {
@@ -732,9 +772,34 @@ func (m *model) handleSelectionPanelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case key.Matches(msg, m.keys.Mark):
 		if m.selectionPanelIndex < len(names) {
-			delete(m.markedPackages, names[m.selectionPanelIndex])
+			unmarked := names[m.selectionPanelIndex]
+			delete(m.markedPackages, unmarked)
+			if m.mode == modeCacheSelective {
+				subtracted := false
+				for _, p := range m.filtered {
+					if p.Name == unmarked {
+						m.cacheToFree -= p.SizeBytes
+						subtracted = true
+						break
+					}
+				}
+				if !subtracted {
+					for _, h := range m.dashboard.AllCacheHogs {
+						if h.Name == unmarked {
+							m.cacheToFree -= h.SizeBytes
+							break
+						}
+					}
+				}
+				if m.cacheToFree < 0 {
+					m.cacheToFree = 0
+				}
+			}
 			if len(m.markedPackages) == 0 {
 				m.selectionPanelFocused = false
+				m.selectionPanelIndex = 0
+			} else if m.selectionPanelIndex >= len(m.markedPackages) {
+				m.selectionPanelIndex = len(m.markedPackages) - 1
 			}
 		}
 	case key.Matches(msg, m.keys.Confirm):
@@ -768,7 +833,7 @@ func (m *model) performFiltering() tea.Cmd {
 			if (m.searchingAUR && searchQuery != m.searchTerm) || searchQuery != m.lastAURQuery {
 				m.searchError = false // Reset error state
 				m.searchTerm = searchQuery
-				m.searchStatus = fmt.Sprintf("Searching AUR for \"%s\"...", searchQuery)
+				m.searchStatus = fmt.Sprintf("Searching AUR for \"%s\"...", sanitizeUntrusted(searchQuery))
 			}
 		} else {
 			m.searchStatus = ""
@@ -783,9 +848,19 @@ func (m *model) performFiltering() tea.Cmd {
 			}
 			var aurCtx context.Context
 			aurCtx, m.aurCancelFunc = context.WithCancel(m.getContext())
+			m.aurSearchID++
+			searchID := m.aurSearchID
 			m.searchingAUR = true
 			m.lastAURQuery = searchQuery
-			cmds = append(cmds, m.spinner.Tick, searchAURWithContext(aurCtx, &m.config, searchQuery, m.getRunner()))
+			searchCmd := searchAURWithContext(aurCtx, &m.config, searchQuery, m.getRunner())
+			cmds = append(cmds, m.spinner.Tick, func() tea.Msg {
+				msg := searchCmd()
+				if am, ok := msg.(aurSearchMsg); ok {
+					am.id = searchID
+					return am
+				}
+				return msg
+			})
 		}
 
 		if query == "" {

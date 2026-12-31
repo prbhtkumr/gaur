@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -83,7 +85,24 @@ type CommandRunner interface {
 	RunWithInput(input string, name string, args ...string) ([]byte, error)
 	RunWithInputContext(ctx context.Context, input string, name string, args ...string) ([]byte, error)
 	Interactive(onExit func(error) tea.Msg, name string, args ...string) tea.Cmd
-	RunWithStderrScan(name string, onLine func(string), args ...string) error
+	RunWithStderrScan(ctx context.Context, name string, onLine func(string), args ...string) error
+}
+
+// shouldForceCLocale reports whether name is a package tool whose output is parsed
+// and therefore requires LC_ALL=C for deterministic English formatting.
+func shouldForceCLocale(name string) bool {
+	switch filepath.Base(name) {
+	case "pacman", "paru", "yay", "paccache":
+		return true
+	default:
+		return false
+	}
+}
+
+func applyCommandLocale(cmd *exec.Cmd, name string) {
+	if shouldForceCLocale(name) {
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
+	}
 }
 
 // RealCommandRunner implements CommandRunner using os/exec.
@@ -101,7 +120,9 @@ func (r RealCommandRunner) Run(name string, args ...string) ([]byte, error) {
 // RunContext executes a command with context cancellation and returns the combined output.
 // Security note: Binaries are validated in config (aur_helper, cache_tool) or fixed system utilities (pacman, fzf, sudo, rm).
 func (r RealCommandRunner) RunContext(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput() // #nosec G204 - executable and arguments are validated
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 - executable and arguments are validated
+	applyCommandLocale(cmd, name)
+	return cmd.CombinedOutput()
 }
 
 // RunWithInput executes a command with stdin input and returns the combined output.
@@ -115,13 +136,15 @@ func (r RealCommandRunner) RunWithInput(input string, name string, args ...strin
 // RunWithInputContext executes a command with stdin input and context cancellation.
 func (r RealCommandRunner) RunWithInputContext(ctx context.Context, input string, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 - executable and arguments are validated
+	applyCommandLocale(cmd, name)
 	cmd.Stdin = strings.NewReader(input)
 	return cmd.CombinedOutput()
 }
 
-// RunWithStderrScan executes a command and streams each line of stderr to onLine.
-func (r RealCommandRunner) RunWithStderrScan(name string, onLine func(string), args ...string) error {
-	cmd := exec.Command(name, args...) // #nosec G204 - executable and arguments are validated
+// RunWithStderrScan executes a command with context cancellation and streams each line of stderr to onLine.
+func (r RealCommandRunner) RunWithStderrScan(ctx context.Context, name string, onLine func(string), args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 - executable and arguments are validated
+	applyCommandLocale(cmd, name)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return err
@@ -135,7 +158,12 @@ func (r RealCommandRunner) RunWithStderrScan(name string, onLine func(string), a
 			onLine(scanner.Text())
 		}
 	}
-	return cmd.Wait()
+	scanErr := scanner.Err()
+	waitErr := cmd.Wait()
+	if waitErr != nil {
+		return waitErr
+	}
+	return scanErr
 }
 
 // filterResultMsg is delivered asynchronously after fuzzy filtering finishes.
@@ -229,10 +257,16 @@ type repoPackagesMsg struct {
 }
 
 type aurSearchMsg struct {
+	id        uint64
 	packages  []Package
 	query     string
 	timeTaken time.Duration
 	err       error
+}
+
+type orphanListMsg struct {
+	packages []string
+	err      error
 }
 
 type packageDetailsMsg struct {

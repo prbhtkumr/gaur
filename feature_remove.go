@@ -55,17 +55,17 @@ func parseInstalledPackagesWithContext(ctx context.Context, output string, r ...
 			} else if strings.HasPrefix(line, "Version") {
 				parts := strings.SplitN(line, ":", 2)
 				if len(parts) == 2 {
-					pkg.Version = strings.TrimSpace(parts[1])
+					pkg.Version = sanitizeUntrusted(strings.TrimSpace(parts[1]))
 				}
 			} else if strings.HasPrefix(line, "Description") {
 				parts := strings.SplitN(line, ":", 2)
 				if len(parts) == 2 {
-					pkg.Description = strings.TrimSpace(parts[1])
+					pkg.Description = sanitizeUntrusted(strings.TrimSpace(parts[1]))
 				}
 			}
 		}
 
-		if pkg.Name != "" {
+		if pkg.Name != "" && isValidPackageName(pkg.Name) {
 			packages = append(packages, pkg)
 		}
 	}
@@ -78,7 +78,7 @@ func parseInstalledPackagesWithContext(ctx context.Context, output string, r ...
 	}
 	for i := range packages {
 		if repo, ok := repoMap[packages[i].Name]; ok {
-			packages[i].Source = repo
+			packages[i].Source = sanitizeUntrusted(repo)
 		}
 	}
 

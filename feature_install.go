@@ -36,10 +36,13 @@ func loadRepoPackagesWithContext(ctx context.Context, r ...CommandRunner) tea.Cm
 			if len(parts) < 3 {
 				continue
 			}
+			if !isValidPackageName(parts[1]) {
+				continue
+			}
 			pkg := Package{
-				Source:    parts[0],
+				Source:    sanitizeUntrusted(parts[0]),
 				Name:      parts[1],
-				Version:   parts[2],
+				Version:   sanitizeUntrusted(parts[2]),
 				Installed: installedSet[parts[1]] || (len(parts) > 3 && parts[3] == "[installed]"),
 			}
 			packages = append(packages, pkg)
@@ -155,6 +158,11 @@ func searchAUR(c *Config, query string, r ...CommandRunner) tea.Cmd {
 }
 
 func searchAURWithContext(ctx context.Context, c *Config, query string, r ...CommandRunner) tea.Cmd {
+	// Snapshot config on the caller goroutine to prevent data races.
+	var cfg Config
+	if c != nil {
+		cfg = *c
+	}
 	return func() tea.Msg {
 		if query == "" {
 			return aurSearchMsg{packages: []Package{}, query: query}
@@ -177,7 +185,7 @@ func searchAURWithContext(ctx context.Context, c *Config, query string, r ...Com
 			return aurSearchMsg{packages: []Package{}, query: query}
 		}
 
-		args := BuildAURCommand(c, "search", searchQuery)
+		args := BuildAURCommand(&cfg, "search", searchQuery)
 		stdout, err := getActiveRunner(r...).RunContext(ctx, args[0], args[1:]...)
 		duration := time.Since(start)
 		if ctx.Err() != nil {

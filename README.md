@@ -65,7 +65,7 @@ interface - a TUI wrapped around `pacman`, your AUR helper, and `fzf`.
 - An AUR helper - [paru](https://github.com/Morganamilo/paru) or [yay](https://github.com/Jguer/yay)
 - [fzf](https://github.com/junegunn/fzf) for fuzzy ranking
 - [paccache](https://man.archlinux.org/man/paccache.8) from `pacman-contrib`
-- Go **1.24+** - only if you build from source
+- Go **1.26+** - only if you build from source
 
 ---
 

@@ -122,6 +122,9 @@ func (p ParuDriver) BuildCommand(action string, flags string, args ...string) []
 		if flags != "" {
 			cmd = append(cmd, TokenizeFlags(flags)...)
 		}
+		if len(args) > 0 {
+			cmd = append(cmd, "--")
+		}
 	case "remove":
 		cmd = []string{"paru"}
 		if flags != "" {
@@ -129,13 +132,23 @@ func (p ParuDriver) BuildCommand(action string, flags string, args ...string) []
 		} else {
 			cmd = append(cmd, "-Rns")
 		}
+		if len(args) > 0 {
+			cmd = append(cmd, "--")
+		}
 	case "update":
 		cmd = []string{"paru", "-Qu"}
 	case "search":
 		cmd = []string{"paru", "-Ss", "-a"}
-		return append(cmd, cleanSearchArgs(args)...)
+		clean := cleanSearchArgs(args)
+		if len(clean) > 0 {
+			cmd = append(cmd, "--")
+		}
+		return append(cmd, clean...)
 	case "dash":
 		cmd = []string{"paru", "-Si"}
+		if len(args) > 0 {
+			cmd = append(cmd, "--")
+		}
 	case "check-updates":
 		cmd = []string{"paru", "-Qu"}
 	case "sync":
@@ -185,6 +198,9 @@ func (y YayDriver) BuildCommand(action string, flags string, args ...string) []s
 		if flags != "" {
 			cmd = append(cmd, TokenizeFlags(flags)...)
 		}
+		if len(args) > 0 {
+			cmd = append(cmd, "--")
+		}
 	case "remove":
 		cmd = []string{"yay"}
 		if flags != "" {
@@ -192,13 +208,23 @@ func (y YayDriver) BuildCommand(action string, flags string, args ...string) []s
 		} else {
 			cmd = append(cmd, "-Rns")
 		}
+		if len(args) > 0 {
+			cmd = append(cmd, "--")
+		}
 	case "update":
 		cmd = []string{"yay", "-Qu"}
 	case "search":
 		cmd = []string{"yay", "-Ss", "-a"}
-		return append(cmd, cleanSearchArgs(args)...)
+		clean := cleanSearchArgs(args)
+		if len(clean) > 0 {
+			cmd = append(cmd, "--")
+		}
+		return append(cmd, clean...)
 	case "dash":
 		cmd = []string{"yay", "-Si"}
+		if len(args) > 0 {
+			cmd = append(cmd, "--")
+		}
 	case "check-updates":
 		cmd = []string{"yay", "-Qu"}
 	case "sync":

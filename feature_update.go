@@ -16,6 +16,11 @@ func checkUpdates(c *Config, r ...CommandRunner) tea.Cmd {
 
 // checkUpdatesWithContext fetches available updates with context cancellation support
 func checkUpdatesWithContext(ctx context.Context, c *Config, r ...CommandRunner) tea.Cmd {
+	// Snapshot config on the caller goroutine to prevent data races.
+	var cfg Config
+	if c != nil {
+		cfg = *c
+	}
 	return func() tea.Msg {
 		activeRunner := getActiveRunner(r...)
 
@@ -29,12 +34,10 @@ func checkUpdatesWithContext(ctx context.Context, c *Config, r ...CommandRunner)
 			repoMap = make(map[string]string)
 		}
 
-		args := BuildAURCommand(c, "check-updates")
+		args := BuildAURCommand(&cfg, "check-updates")
 		stdout, err := activeRunner.RunContext(ctx, args[0], args[1:]...)
 		if err != nil {
-
-			if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
-
+			if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 && len(stdout) == 0 {
 				return updateCheckMsg{packages: []Package{}}
 			}
 
@@ -56,14 +59,14 @@ func checkUpdatesWithContext(ctx context.Context, c *Config, r ...CommandRunner)
 				}
 				pkg := Package{
 					Name:      pkgName,
-					Version:   strings.Join(parts[1:], " "),
+					Version:   sanitizeUntrusted(strings.Join(parts[1:], " ")),
 					Installed: true,
 				}
 
 				if foreignPkgs[pkgName] {
 					pkg.Source = "aur"
 				} else if repoName, ok := repoMap[pkgName]; ok {
-					pkg.Source = repoName
+					pkg.Source = sanitizeUntrusted(repoName)
 				} else {
 					pkg.Source = "unknown"
 				}

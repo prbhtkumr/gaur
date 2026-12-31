@@ -1483,6 +1483,9 @@ func (m *model) renderSimpleUpdateView(helpText string, innerWidth, innerHeight 
 		}
 
 		// Clamp current offset
+		if m.updateScrollOffset < 0 {
+			m.updateScrollOffset = 0
+		}
 		if m.updateScrollOffset > m.maxUpdateScroll {
 			m.updateScrollOffset = m.maxUpdateScroll
 		}

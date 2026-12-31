@@ -90,19 +90,19 @@ func TestParuDriver_BuildCommand(t *testing.T) {
 			action:   "install",
 			flags:    "--noconfirm",
 			args:     []string{"htop", "neovim"},
-			expected: []string{"paru", "-S", "--noconfirm", "htop", "neovim"},
+			expected: []string{"paru", "-S", "--noconfirm", "--", "htop", "neovim"},
 		},
 		{
 			action:   "remove",
 			flags:    "",
 			args:     []string{"htop"},
-			expected: []string{"paru", "-Rns", "htop"},
+			expected: []string{"paru", "-Rns", "--", "htop"},
 		},
 		{
 			action:   "remove",
 			flags:    "-R",
 			args:     []string{"htop"},
-			expected: []string{"paru", "-R", "htop"},
+			expected: []string{"paru", "-R", "--", "htop"},
 		},
 		{
 			action:   "update",
@@ -114,13 +114,13 @@ func TestParuDriver_BuildCommand(t *testing.T) {
 			action:   "search",
 			flags:    "",
 			args:     []string{"-q", "linux"},
-			expected: []string{"paru", "-Ss", "-a", "q", "linux"},
+			expected: []string{"paru", "-Ss", "-a", "--", "q", "linux"},
 		},
 		{
 			action:   "dash",
 			flags:    "",
 			args:     []string{"ripgrep"},
-			expected: []string{"paru", "-Si", "ripgrep"},
+			expected: []string{"paru", "-Si", "--", "ripgrep"},
 		},
 		{
 			action:   "check-updates",
@@ -169,19 +169,19 @@ func TestYayDriver_BuildCommand(t *testing.T) {
 			action:   "install",
 			flags:    "--needed",
 			args:     []string{"curl"},
-			expected: []string{"yay", "-S", "--needed", "curl"},
+			expected: []string{"yay", "-S", "--needed", "--", "curl"},
 		},
 		{
 			action:   "remove",
 			flags:    "",
 			args:     []string{"curl"},
-			expected: []string{"yay", "-Rns", "curl"},
+			expected: []string{"yay", "-Rns", "--", "curl"},
 		},
 		{
 			action:   "search",
 			flags:    "",
 			args:     []string{"git"},
-			expected: []string{"yay", "-Ss", "-a", "git"},
+			expected: []string{"yay", "-Ss", "-a", "--", "git"},
 		},
 	}
 

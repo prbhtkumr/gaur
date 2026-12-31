@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"os/exec"
 	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+var lookPath = exec.LookPath
 
 // MirrorSortOption represents a sorting criterion for mirrors
 type MirrorSortOption struct {
@@ -204,9 +208,15 @@ type mirrorProgressMsg struct {
 	ch      chan tea.Msg
 }
 
-// executeMirrorUpdate runs reflector with the given configuration,
+// executeMirrorUpdate runs reflector with a background context,
 // streaming stderr to report per-mirror progress back to the TUI.
 func executeMirrorUpdate(cfg MirrorConfig, r ...CommandRunner) tea.Cmd {
+	return executeMirrorUpdateWithContext(context.Background(), cfg, r...)
+}
+
+// executeMirrorUpdateWithContext runs reflector with the given configuration and context,
+// streaming stderr to report per-mirror progress back to the TUI.
+func executeMirrorUpdateWithContext(ctx context.Context, cfg MirrorConfig, r ...CommandRunner) tea.Cmd {
 	// Validate config indices before launching goroutine to prevent panics
 	ValidateMirrorConfig(&cfg)
 	activeRunner := getActiveRunner(r...)
@@ -223,47 +233,72 @@ func executeMirrorUpdate(cfg MirrorConfig, r ...CommandRunner) tea.Cmd {
 				MirrorProtocols[cfg.Protocol].Name)
 
 			args := BuildReflectorCommand(cfg)
-			LogDebug("MIRROR", "Command: sudo reflector %s", strings.Join(args, " "))
+			LogDebug("MIRROR", "Command: sudo -n reflector %s", strings.Join(args, " "))
 
-			// reflector needs sudo to write to /etc/pacman.d/mirrorlist
-			fullArgs := append([]string{"reflector"}, args...)
+			// reflector needs sudo to write to /etc/pacman.d/mirrorlist; -n prevents blocking on a password prompt
+			fullArgs := append([]string{"-n", "reflector"}, args...)
 
 			total := cfg.Latest
 			current := 0
-			err := activeRunner.RunWithStderrScan("sudo", func(line string) {
+			err := activeRunner.RunWithStderrScan(ctx, "sudo", func(line string) {
 				current++
 				progress := current
 				if progress > total {
 					progress = total
 				}
-				ch <- mirrorProgressMsg{current: progress, total: total, ch: ch}
+				select {
+				case ch <- mirrorProgressMsg{current: progress, total: total, ch: ch}:
+				case <-ctx.Done():
+					return
+				}
 			}, fullArgs...)
 
+			var finalMsg tea.Msg
 			if err != nil {
 				LogError("MIRROR", "Reflector failed: %v", err)
-				ch <- mirrorUpdateMsg{success: false, err: fmt.Errorf("reflector failed: %w", err)}
-				return
+				finalMsg = mirrorUpdateMsg{success: false, err: fmt.Errorf("reflector failed: %w", err)}
+			} else {
+				LogInfo("MIRROR", "Mirror update completed successfully")
+				finalMsg = mirrorUpdateMsg{success: true}
 			}
 
-			LogInfo("MIRROR", "Mirror update completed successfully")
-			ch <- mirrorUpdateMsg{success: true}
+			select {
+			case ch <- finalMsg:
+			case <-ctx.Done():
+			}
 		}()
 
-		// Wait for the first message from the channel
-		return <-ch
+		// Wait for the first message from the channel or cancellation
+		select {
+		case msg := <-ch:
+			return msg
+		case <-ctx.Done():
+			return mirrorUpdateMsg{success: false, err: ctx.Err()}
+		}
 	}
 }
 
-// waitForMirrorProgress returns a tea.Cmd that reads the next message from the channel
+// waitForMirrorProgress returns a tea.Cmd that reads the next message from the channel.
 func waitForMirrorProgress(ch chan tea.Msg) tea.Cmd {
+	return waitForMirrorProgressWithContext(context.Background(), ch)
+}
+
+// waitForMirrorProgressWithContext returns a tea.Cmd that reads the next message from the channel
+// or stops if ctx is cancelled.
+func waitForMirrorProgressWithContext(ctx context.Context, ch chan tea.Msg) tea.Cmd {
 	return func() tea.Msg {
-		return <-ch
+		select {
+		case msg := <-ch:
+			return msg
+		case <-ctx.Done():
+			return mirrorUpdateMsg{success: false, err: ctx.Err()}
+		}
 	}
 }
 
-// checkReflectorInstalled verifies reflector is available
+// checkReflectorInstalled verifies reflector is available in PATH.
 func checkReflectorInstalled(r ...CommandRunner) bool {
-	_, err := getActiveRunner(r...).Run("which", "reflector")
+	_, err := lookPath("reflector")
 	return err == nil
 }
 

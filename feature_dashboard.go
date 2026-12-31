@@ -21,7 +21,13 @@ func getDashboardData(c *Config, r ...CommandRunner) tea.Cmd {
 }
 
 func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRunner) tea.Cmd {
+	// Snapshot config on the caller goroutine to prevent data races.
+	var cfg Config
+	if c != nil {
+		cfg = *c
+	}
 	return func() tea.Msg {
+		c := &cfg
 		activeRunner := getActiveRunner(r...)
 		var data DashboardData
 		var errs []error
@@ -170,7 +176,7 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 				for i := len(lines) - 1; i >= 0 && len(recent) < 5; i-- {
 					parts := strings.Fields(lines[i])
 					if len(parts) >= 4 {
-						pkg := parts[3]
+						pkg := sanitizeUntrusted(parts[3])
 						if !seen[pkg] {
 							ts := parts[0]
 							if len(ts) > 17 {
@@ -178,7 +184,7 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 							}
 							recent = append(recent, RecentPackage{
 								Name:      pkg,
-								Timestamp: ts,
+								Timestamp: sanitizeUntrusted(ts),
 							})
 							seen[pkg] = true
 						}
@@ -212,7 +218,7 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 				if strings.HasSuffix(name, ".pkg.tar.zst") || strings.HasSuffix(name, ".pkg.tar.xz") {
 					parts := strings.Split(name, "-")
 					if len(parts) > 3 {
-						baseName := strings.Join(parts[:len(parts)-3], "-")
+						baseName := sanitizeUntrusted(strings.Join(parts[:len(parts)-3], "-"))
 						pacmanHogs[baseName] += size
 					}
 				}
@@ -252,7 +258,7 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 				}
 				parts := strings.Split(name, "-")
 				if len(parts) > 3 {
-					baseName := strings.Join(parts[:len(parts)-3], "-")
+					baseName := sanitizeUntrusted(strings.Join(parts[:len(parts)-3], "-"))
 					if info, err := d.Info(); err == nil {
 						aurFiles[baseName] = append(aurFiles[baseName], aurCacheFile{
 							path:    path,
@@ -507,8 +513,8 @@ func parseParuStats(output string) (totalSize string, totalSizeBytes int64, miss
 			}
 			parts := strings.SplitN(line, ":", 2)
 			if len(parts) == 2 {
-				name := strings.TrimSpace(parts[0])
-				sizeStr := strings.TrimSpace(parts[1])
+				name := sanitizeUntrusted(strings.TrimSpace(parts[0]))
+				sizeStr := sanitizeUntrusted(strings.TrimSpace(parts[1]))
 				if name != "" {
 					sb := parseSizeToBytes(sizeStr)
 					topPackages = append(topPackages, PackageSize{

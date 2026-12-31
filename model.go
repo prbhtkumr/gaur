@@ -48,6 +48,7 @@ type model struct {
 	statusMessage         string
 	lastQuery             string
 	lastAURQuery          string // Last query sent to AUR search
+	aurSearchID           uint64 // Monotonic ID to ignore stale/cancelled AUR search responses
 	searchingAUR          bool   // Whether AUR search is in progress
 	searchTerm            string // Current search term for status line
 	searchStatus          string // "Searching..." or "Search complete..."
@@ -76,6 +77,7 @@ type model struct {
 	// Settings state
 	settingsItems  []SettingItem
 	settingsIndex  int
+	settingsDirty  bool
 	previousMode   viewMode
 	originalHelper string // Track AUR helper change for refresh
 	// Mirror overlay state
@@ -149,17 +151,21 @@ func initialModel(initialMode viewMode, cfg Config, tl *ThemeLoader, r ...Comman
 }
 
 func (m *model) Init() tea.Cmd {
+	mode := m.mode
+	ctx := m.getContext()
+	cfg := m.config
+	r := m.getRunner()
 	return tea.Batch(
 		textinput.Blink,
 		m.spinner.Tick,
-		loadRepoPackagesWithContext(m.getContext(), m.getRunner()),
-		getInstalledPackagesWithContext(m.getContext(), m.getRunner()),
+		loadRepoPackagesWithContext(ctx, r),
+		getInstalledPackagesWithContext(ctx, r),
 		func() tea.Msg {
-			switch m.mode {
+			switch mode {
 			case modeDashboard:
-				return getDashboardDataWithContext(m.getContext(), &m.config, m.getRunner())()
+				return getDashboardDataWithContext(ctx, &cfg, r)()
 			case modeUpdate:
-				return checkUpdatesWithContext(m.getContext(), &m.config, m.getRunner())()
+				return checkUpdatesWithContext(ctx, &cfg, r)()
 			}
 			return nil
 		},
@@ -280,6 +286,7 @@ func (m *model) resetSearchState() {
 		m.aurCancelFunc()
 		m.aurCancelFunc = nil
 	}
+	m.aurSearchID++
 	m.searchingAUR = false
 	m.lastAURQuery = ""
 	m.searchStatus = ""
@@ -300,6 +307,7 @@ func (m *model) resetSelectionPanel() {
 func (m *model) resetDetailsPane() {
 	m.packageDetails = ""
 	m.detailsForPackage = ""
+	m.pendingDetailsPackage = ""
 	m.detailsScrollOffset = 0
 	m.loadingDetails = false
 }

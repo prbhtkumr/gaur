@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -26,14 +27,14 @@ func newTestModelMirror(tb testing.TB) *model {
 
 func TestMirrorOverlayEnterTriggersFromAnyItem(t *testing.T) {
 	// Mock: checkReflectorInstalled returns true, Interactive captures the call
+	setTestLookPath(t, func(file string) (string, error) {
+		if file == "reflector" {
+			return "/usr/bin/reflector", nil
+		}
+		return "", fmt.Errorf("not found")
+	})
 	var interactiveCalled bool
 	setTestRunner(t, &MockCommandRunner{
-		RunFunc: func(name string, args ...string) ([]byte, error) {
-			if name == "which" && len(args) > 0 && args[0] == "reflector" {
-				return []byte("/usr/bin/reflector"), nil
-			}
-			return nil, nil
-		},
 		InteractiveFunc: func(onExit func(error) tea.Msg, name string, args ...string) tea.Cmd {
 			interactiveCalled = true
 			// Verify it's called with sudo -v
@@ -76,14 +77,10 @@ func TestMirrorOverlayEnterTriggersFromAnyItem(t *testing.T) {
 }
 
 func TestMirrorOverlayEnterBlockedWhenReflectorMissing(t *testing.T) {
-	setTestRunner(t, &MockCommandRunner{
-		RunFunc: func(name string, args ...string) ([]byte, error) {
-			if name == "which" {
-				return nil, fmt.Errorf("not found")
-			}
-			return nil, nil
-		},
+	setTestLookPath(t, func(file string) (string, error) {
+		return "", fmt.Errorf("not found")
 	})
+	setTestRunner(t, &MockCommandRunner{})
 
 	m := newTestModelMirror(t)
 	m.mirrorSelectedItem = mirrorItemSortBy
@@ -166,13 +163,13 @@ func TestMirrorOverlayEscCloses(t *testing.T) {
 }
 
 func TestMirrorOverlayEnterSetsProgressState(t *testing.T) {
+	setTestLookPath(t, func(file string) (string, error) {
+		if file == "reflector" {
+			return "/usr/bin/reflector", nil
+		}
+		return "", fmt.Errorf("not found")
+	})
 	setTestRunner(t, &MockCommandRunner{
-		RunFunc: func(name string, args ...string) ([]byte, error) {
-			if name == "which" {
-				return []byte("/usr/bin/reflector"), nil
-			}
-			return nil, nil
-		},
 		InteractiveFunc: func(onExit func(error) tea.Msg, name string, args ...string) tea.Cmd {
 			return func() tea.Msg { return onExit(nil) }
 		},
@@ -459,8 +456,8 @@ func TestSecurity_S13_MirrorUpdateGoesThroughInjectedRunner(t *testing.T) {
 	if capturedName != "sudo" {
 		t.Errorf("expected sudo, got %s", capturedName)
 	}
-	if len(capturedArgs) == 0 || capturedArgs[0] != "reflector" {
-		t.Errorf("expected reflector as first arg, got %v", capturedArgs)
+	if len(capturedArgs) < 2 || capturedArgs[0] != "-n" || capturedArgs[1] != "reflector" {
+		t.Errorf("expected -n reflector as first args, got %v", capturedArgs)
 	}
 	updateMsg, ok := msg.(mirrorUpdateMsg)
 	if !ok || !updateMsg.success {
@@ -560,7 +557,7 @@ func TestExecuteMirrorUpdateStreamingProgress(t *testing.T) {
 	cfg.Latest = 20
 
 	mock := &MockCommandRunner{
-		RunWithStderrScanFunc: func(name string, onLine func(string), args ...string) error {
+		RunWithStderrScanFunc: func(ctx context.Context, name string, onLine func(string), args ...string) error {
 			if onLine != nil {
 				onLine("[1/20] testing https://mirror.example.org")
 				onLine("[2/20] testing https://mirror2.example.org")
@@ -606,7 +603,7 @@ func TestExecuteMirrorUpdateStreamingProgress(t *testing.T) {
 func TestExecuteMirrorUpdateStreamingError(t *testing.T) {
 	cfg := DefaultMirrorConfig()
 	mock := &MockCommandRunner{
-		RunWithStderrScanFunc: func(name string, onLine func(string), args ...string) error {
+		RunWithStderrScanFunc: func(ctx context.Context, name string, onLine func(string), args ...string) error {
 			return errors.New("simulated reflector exit failure")
 		},
 	}

@@ -17,7 +17,7 @@ type MockCommandRunner struct {
 	RunWithInputFunc        func(input string, name string, args ...string) ([]byte, error)
 	RunWithInputContextFunc func(ctx context.Context, input string, name string, args ...string) ([]byte, error)
 	InteractiveFunc         func(onExit func(error) tea.Msg, name string, args ...string) tea.Cmd
-	RunWithStderrScanFunc   func(name string, onLine func(string), args ...string) error
+	RunWithStderrScanFunc   func(ctx context.Context, name string, onLine func(string), args ...string) error
 }
 
 func (m *MockCommandRunner) recordCall(name string, args ...string) {
@@ -94,11 +94,11 @@ func (m *MockCommandRunner) Interactive(onExit func(error) tea.Msg, name string,
 	return func() tea.Msg { return nil }
 }
 
-func (m *MockCommandRunner) RunWithStderrScan(name string, onLine func(string), args ...string) error {
+func (m *MockCommandRunner) RunWithStderrScan(ctx context.Context, name string, onLine func(string), args ...string) error {
 	m.recordCall(name, args...)
 	if m.RunWithStderrScanFunc != nil {
-		return m.RunWithStderrScanFunc(name, onLine, args...)
+		return m.RunWithStderrScanFunc(ctx, name, onLine, args...)
 	}
-	_, err := m.Run(name, args...)
+	_, err := m.RunContext(ctx, name, args...)
 	return err
 }

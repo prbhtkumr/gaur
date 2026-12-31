@@ -9,7 +9,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // LogLevel represents the verbosity level of logging
@@ -79,21 +81,33 @@ type Logger struct {
 }
 
 // Global logger instance
-var appLogger *Logger
+var (
+	appLoggerMu sync.RWMutex
+	appLogger   *Logger
+)
+
+func getLogger() *Logger {
+	appLoggerMu.RLock()
+	defer appLoggerMu.RUnlock()
+	return appLogger
+}
 
 // InitLogger initializes the global logger with the given configuration
 func InitLogger(level LogLevel, logDir string) error {
-	if appLogger != nil {
-		appLogger.Close()
-	}
-
-	appLogger = &Logger{
+	newLogger := &Logger{
 		level:   level,
 		enabled: level != LogLevelOff,
 	}
 
-	if !appLogger.enabled {
-		appLogger.logger = log.New(io.Discard, "", 0)
+	if !newLogger.enabled {
+		newLogger.logger = log.New(io.Discard, "", 0)
+		appLoggerMu.Lock()
+		old := appLogger
+		appLogger = newLogger
+		appLoggerMu.Unlock()
+		if old != nil {
+			old.Close()
+		}
 		return nil
 	}
 
@@ -119,18 +133,35 @@ func InitLogger(level LogLevel, logDir string) error {
 
 	// Create log file with date suffix for rotation
 	logFileName := fmt.Sprintf("gaur-%s.log", time.Now().Format("2006-01-02"))
-	appLogger.filePath = filepath.Join(logDir, logFileName)
+	newLogger.filePath = filepath.Join(logDir, logFileName)
 
-	file, err := os.OpenFile(appLogger.filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	file, err := os.OpenFile(newLogger.filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0600) // #nosec G304 - path is validated above
 	if err != nil {
 		return fmt.Errorf("failed to open log file: %w", err)
 	}
+	fi, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return fmt.Errorf("failed to stat log file: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		_ = file.Close()
+		return fmt.Errorf("log file path is not a regular file: %s", newLogger.filePath)
+	}
 
-	appLogger.file = file
-	appLogger.logger = log.New(file, "", 0) // Custom formatting in write methods
+	newLogger.file = file
+	newLogger.logger = log.New(file, "", 0) // Custom formatting in write methods
+
+	appLoggerMu.Lock()
+	old := appLogger
+	appLogger = newLogger
+	appLoggerMu.Unlock()
+	if old != nil {
+		old.Close()
+	}
 
 	// Log startup
-	appLogger.logStartup()
+	newLogger.logStartup()
 
 	return nil
 }
@@ -211,29 +242,47 @@ func center(s string, width int) string {
 	return strings.Repeat(" ", left) + s + strings.Repeat(" ", right)
 }
 
-// sanitizeLogString neutralizes terminal escape sequences and embedded newlines in log messages.
+// sanitizeLogString neutralizes terminal escape sequences, control characters,
+// line/paragraph separators, bidi overrides, and embedded newlines in log messages.
 func sanitizeLogString(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
+	i := 0
+	for i < len(s) {
 		c := s[i]
 		if c == 0x1b {
 			b.WriteString("^[")
+			i++
 			continue
 		}
 		if c == '\r' {
 			b.WriteString("\\r")
+			i++
 			continue
 		}
 		if c == '\n' {
 			b.WriteString("\\n")
+			i++
 			continue
 		}
-		if c < 0x20 && c != '\t' {
+		if (c < 0x20 && c != '\t') || c == 0x7f {
 			b.WriteString(fmt.Sprintf("\\x%02x", c))
+			i++
 			continue
 		}
-		b.WriteByte(c)
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteString(fmt.Sprintf("\\x%02x", c))
+			i++
+			continue
+		}
+		if isUnsafeControlOrBidi(r) {
+			b.WriteString(fmt.Sprintf("\\u%04x", r))
+			i += size
+			continue
+		}
+		b.WriteString(s[i : i+size])
+		i += size
 	}
 	return b.String()
 }
@@ -260,36 +309,36 @@ func (l *Logger) writeLogLocked(level LogLevel, category string, format string, 
 
 // LogError logs an error message
 func LogError(category string, format string, args ...interface{}) {
-	if appLogger != nil {
-		appLogger.writeLog(LogLevelError, category, format, args...)
+	if l := getLogger(); l != nil {
+		l.writeLog(LogLevelError, category, format, args...)
 	}
 }
 
 // LogWarn logs a warning message
 func LogWarn(category string, format string, args ...interface{}) {
-	if appLogger != nil {
-		appLogger.writeLog(LogLevelWarn, category, format, args...)
+	if l := getLogger(); l != nil {
+		l.writeLog(LogLevelWarn, category, format, args...)
 	}
 }
 
 // LogInfo logs an informational message
 func LogInfo(category string, format string, args ...interface{}) {
-	if appLogger != nil {
-		appLogger.writeLog(LogLevelInfo, category, format, args...)
+	if l := getLogger(); l != nil {
+		l.writeLog(LogLevelInfo, category, format, args...)
 	}
 }
 
 // LogDebug logs a debug message
 func LogDebug(category string, format string, args ...interface{}) {
-	if appLogger != nil {
-		appLogger.writeLog(LogLevelDebug, category, format, args...)
+	if l := getLogger(); l != nil {
+		l.writeLog(LogLevelDebug, category, format, args...)
 	}
 }
 
 // LogVerbose logs a verbose/trace message
 func LogVerbose(category string, format string, args ...interface{}) {
-	if appLogger != nil {
-		appLogger.writeLog(LogLevelVerbose, category, format, args...)
+	if l := getLogger(); l != nil {
+		l.writeLog(LogLevelVerbose, category, format, args...)
 	}
 }
 
@@ -406,31 +455,37 @@ func modeString(m viewMode) string {
 
 // GetLogFilePath returns the current log file path
 func GetLogFilePath() string {
-	if appLogger != nil && appLogger.filePath != "" {
-		return appLogger.filePath
+	l := getLogger()
+	if l == nil {
+		return ""
 	}
-	return ""
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.filePath
 }
 
 // SetLogLevel sets the global log level
 func SetLogLevel(level LogLevel) {
-	if appLogger != nil {
-		appLogger.SetLevel(level)
+	if l := getLogger(); l != nil {
+		l.SetLevel(level)
 	}
 }
 
 // GetLogLevel returns the current global log level
 func GetLogLevel() LogLevel {
-	if appLogger != nil {
-		return appLogger.GetLevel()
+	if l := getLogger(); l != nil {
+		return l.GetLevel()
 	}
 	return LogLevelOff
 }
 
 // CloseLogger closes the global logger
 func CloseLogger() {
-	if appLogger != nil {
-		appLogger.Close()
-		appLogger = nil
+	appLoggerMu.Lock()
+	old := appLogger
+	appLogger = nil
+	appLoggerMu.Unlock()
+	if old != nil {
+		old.Close()
 	}
 }

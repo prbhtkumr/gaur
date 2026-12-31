@@ -152,19 +152,17 @@ func TestSecurity_S02_StaleFilterResultDropped(t *testing.T) {
 
 // S-02: reflector check must be cached per overlay session rather than run per frame.
 func TestSecurity_S02_ReflectorCheckCachedPerOverlaySession(t *testing.T) {
-	var whichCount int32
-	mock := &MockCommandRunner{
-		RunFunc: func(name string, args ...string) ([]byte, error) {
-			if name == "which" && len(args) > 0 && args[0] == "reflector" {
-				atomic.AddInt32(&whichCount, 1)
-				return []byte("/usr/bin/reflector\n"), nil
-			}
-			return nil, nil
-		},
-	}
+	var lookPathCount int32
+	setTestLookPath(t, func(file string) (string, error) {
+		if file == "reflector" {
+			atomic.AddInt32(&lookPathCount, 1)
+			return "/usr/bin/reflector", nil
+		}
+		return "", fmt.Errorf("not found")
+	})
 
 	m := testModel(t, modeUpdate, DefaultConfig())
-	m.runner = mock
+	m.runner = &MockCommandRunner{}
 	m.width = 120
 	m.height = 40
 	m.showMirrorOverlay = true
@@ -173,7 +171,7 @@ func TestSecurity_S02_ReflectorCheckCachedPerOverlaySession(t *testing.T) {
 		_ = m.View()
 	}
 
-	count := atomic.LoadInt32(&whichCount)
+	count := atomic.LoadInt32(&lookPathCount)
 	if count > 1 {
 		t.Errorf("S-02: reflector check was executed %d times across 10 frames (expected <= 1)", count)
 	}
@@ -352,9 +350,10 @@ func TestSecurity_S08_CacheDirRestrictedToKnownRoots(t *testing.T) {
 	}
 }
 
-// S-08: executeSelectiveClean must use '--' separator and strict pacman cache prefix.
+// S-08: executeSelectiveClean must delete AUR files unprivileged via os.OpenRoot without calling sudo/rm.
 func TestSecurity_S08_SelectiveCleanFlagsAndPrefix(t *testing.T) {
 	tmpDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", tmpDir)
 	pacmanCache := filepath.Join(tmpDir, "pacman")
 	aurCache := filepath.Join(tmpDir, "aur")
 	if err := os.MkdirAll(pacmanCache, 0o755); err != nil {
@@ -369,12 +368,10 @@ func TestSecurity_S08_SelectiveCleanFlagsAndPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var capturedName string
-	var capturedArgs []string
+	interactiveCalled := false
 	mock := &MockCommandRunner{
 		InteractiveFunc: func(onExit func(error) tea.Msg, name string, args ...string) tea.Cmd {
-			capturedName = name
-			capturedArgs = args
+			interactiveCalled = true
 			return func() tea.Msg { return onExit(nil) }
 		},
 	}
@@ -386,24 +383,17 @@ func TestSecurity_S08_SelectiveCleanFlagsAndPrefix(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("expected executeSelectiveClean to return a Cmd")
 	}
-	_ = cmd()
-
-	if capturedName != "rm" {
-		t.Errorf("expected command 'rm', got %q", capturedName)
+	msg := cmd()
+	ec, ok := msg.(execCompleteMsg)
+	if !ok || ec.err != nil {
+		t.Fatalf("expected clean execCompleteMsg, got %T %+v", msg, msg)
 	}
 
-	hasF := false
-	hasSep := false
-	for _, a := range capturedArgs {
-		if a == "-f" {
-			hasF = true
-		}
-		if a == "--" {
-			hasSep = true
-		}
+	if interactiveCalled {
+		t.Errorf("expected AUR-only cleanup not to invoke Interactive/sudo/rm")
 	}
-	if !hasF || !hasSep {
-		t.Errorf("expected args to contain '-f' and '--', got %v", capturedArgs)
+	if _, err := os.Lstat(pkgFile); !os.IsNotExist(err) {
+		t.Errorf("expected AUR cache file to be deleted unprivileged, stat err=%v", err)
 	}
 }
 

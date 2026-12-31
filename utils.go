@@ -13,8 +13,18 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+// isUnsafeControlOrBidi reports whether r is a C1 control, line/paragraph separator,
+// or Unicode bidirectional override/isolate/mark rune.
+func isUnsafeControlOrBidi(r rune) bool {
+	return (r >= 0x80 && r <= 0x9f) ||
+		r == 0x2028 || r == 0x2029 ||
+		(r >= 0x202a && r <= 0x202e) ||
+		(r >= 0x2066 && r <= 0x2069) ||
+		r == 0x200e || r == 0x200f || r == 0x061c
+}
+
 // sanitizeUntrusted strips terminal control sequences (C0/C1 codes except newline/tab,
-// OSC, CSI, DCS, APC, PM escapes) from untrusted external strings.
+// OSC, CSI, DCS, APC, PM escapes) and bidi override/isolate runes from untrusted external strings.
 func sanitizeUntrusted(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -93,7 +103,7 @@ func sanitizeUntrusted(s string) string {
 			i++
 			continue
 		}
-		if (r >= 0x80 && r <= 0x9f) || r == 0x2028 || r == 0x2029 {
+		if isUnsafeControlOrBidi(r) {
 			i += size
 			continue
 		}
@@ -103,13 +113,27 @@ func sanitizeUntrusted(s string) string {
 	return b.String()
 }
 
-// stripNonSGREscapes ensures that the rendered view only contains SGR styling (ESC[...m)
-// and never contains OSC, cursor movement, erase-screen, or other terminal control sequences.
+// isStrictSGRParams reports whether params contains only ASCII digits and semicolons.
+func isStrictSGRParams(params string) bool {
+	for i := 0; i < len(params); i++ {
+		c := params[i]
+		if (c < '0' || c > '9') && c != ';' {
+			return false
+		}
+	}
+	return true
+}
+
+// stripNonSGREscapes ensures that the rendered view only contains strict SGR styling
+// (ESC[[0-9;]*m) and never contains OSC, cursor movement, erase-screen, private-mode,
+// C0/C1 controls (except newline/tab), bidi override/isolate runes, or other escape sequences.
 func stripNonSGREscapes(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == 0x1b {
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if c == 0x1b {
 			if i+1 < len(s) {
 				switch s[i+1] {
 				case '[':
@@ -118,22 +142,24 @@ func stripNonSGREscapes(s string) string {
 						j++
 					}
 					if j < len(s) {
-						if s[j] == 'm' {
+						if s[j] == 'm' && isStrictSGRParams(s[i+2:j]) {
 							b.WriteString(s[i : j+1])
-							i = j
-							continue
 						}
-						i = j
+						i = j + 1
 						continue
 					}
+					// Drop unterminated CSI completely
+					i = j
+					continue
 				case ']': // OSC
 					j := i + 2
 					for j < len(s) {
 						if s[j] == 0x07 {
+							j++
 							break
 						}
 						if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
-							j++
+							j += 2
 							break
 						}
 						j++
@@ -144,10 +170,11 @@ func stripNonSGREscapes(s string) string {
 					j := i + 2
 					for j < len(s) {
 						if s[j] == 0x07 {
+							j++
 							break
 						}
 						if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
-							j++
+							j += 2
 							break
 						}
 						j++
@@ -155,13 +182,35 @@ func stripNonSGREscapes(s string) string {
 					i = j
 					continue
 				default:
-					i++
+					i += 2
 					continue
 				}
 			}
+			i++
 			continue
 		}
-		b.WriteByte(s[i])
+		if c < 0x20 {
+			if c == '\n' || c == '\t' {
+				b.WriteByte(c)
+			}
+			i++
+			continue
+		}
+		if c == 0x7f {
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			i++
+			continue
+		}
+		if isUnsafeControlOrBidi(r) {
+			i += size
+			continue
+		}
+		b.WriteString(s[i : i+size])
+		i += size
 	}
 	return b.String()
 }

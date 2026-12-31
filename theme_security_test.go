@@ -108,24 +108,33 @@ func TestThemeLoaderPathTraversalPrevention(t *testing.T) {
 func TestThemeExportPathSafety(t *testing.T) {
 	tl := newTestThemeLoader()
 
-	unsafePaths := []struct {
-		name string
-		path string
-	}{
-		{"traversal", "/tmp/../etc"},
+	destDir := filepath.Join(t.TempDir(), "exported-themes")
+	if err := tl.ExportDefaults(destDir); err != nil {
+		t.Fatalf("ExportDefaults(%q) failed: %v", destDir, err)
 	}
 
-	for _, tt := range unsafePaths {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tl.ExportDefaults(tt.path)
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%q) failed: %v", destDir, err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("expected exported theme files")
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".toml") {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(destDir, entry.Name()))
+		if err != nil {
+			t.Fatalf("Lstat(%s): %v", entry.Name(), err)
+		}
+		if info.Mode().Perm() != 0600 {
+			t.Errorf("theme %s mode = %o, want 0600", entry.Name(), info.Mode().Perm())
+		}
+	}
 
-			if err == nil {
-				_, err = os.Stat(tt.path)
-				if os.IsNotExist(err) {
-					t.Log("Export to unsafe path did not create directory")
-				}
-			}
-		})
+	if err := tl.ExportDefaults(""); err == nil {
+		t.Error("expected error for empty destination directory")
 	}
 }
 

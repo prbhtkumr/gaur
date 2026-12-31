@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/pelletier/go-toml/v2"
@@ -188,6 +189,8 @@ func (tl *ThemeLoader) loadEmbedded() error {
 	return nil
 }
 
+const maxThemeFileSize = 1 << 20 // 1 MiB
+
 func (tl *ThemeLoader) loadUserThemes() {
 	if _, err := os.Stat(tl.userThemesDir); os.IsNotExist(err) {
 		LogDebug("THEME", "User themes directory does not exist: %s", tl.userThemesDir)
@@ -200,24 +203,42 @@ func (tl *ThemeLoader) loadUserThemes() {
 		return
 	}
 
+	root, err := os.OpenRoot(tl.userThemesDir)
+	if err != nil {
+		LogWarn("THEME", "Could not open user themes directory: %v", err)
+		return
+	}
+	defer root.Close()
+
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".toml") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".toml") || !entry.Type().IsRegular() {
 			continue
 		}
 
-		root, err := os.OpenRoot(tl.userThemesDir)
-		if err != nil {
-			LogWarn("THEME", "Could not open user themes directory: %v", err)
-			continue
-		}
 		data, err := func() ([]byte, error) {
-			defer root.Close()
-			f, err := root.Open(entry.Name())
+			f, err := root.OpenFile(entry.Name(), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 			if err != nil {
 				return nil, err
 			}
 			defer f.Close()
-			return io.ReadAll(f)
+			fi, err := f.Stat()
+			if err != nil {
+				return nil, err
+			}
+			if !fi.Mode().IsRegular() {
+				return nil, fmt.Errorf("theme file is not a regular file")
+			}
+			if fi.Size() > maxThemeFileSize {
+				return nil, fmt.Errorf("theme file exceeds maximum allowed size (%d bytes)", maxThemeFileSize)
+			}
+			buf, err := io.ReadAll(io.LimitReader(f, maxThemeFileSize+1))
+			if err != nil {
+				return nil, err
+			}
+			if len(buf) > maxThemeFileSize {
+				return nil, fmt.Errorf("theme file exceeds maximum allowed size (%d bytes)", maxThemeFileSize)
+			}
+			return buf, nil
 		}()
 		if err != nil {
 			LogWarn("THEME", "Could not read user theme %s: %v", entry.Name(), err)
@@ -244,7 +265,11 @@ func (tl *ThemeLoader) parseTheme(data []byte, filename string) (Theme, error) {
 	}
 
 	cleanColor := func(c string) lipgloss.Color {
-		return lipgloss.Color(strings.TrimSpace(c))
+		trimmed := strings.TrimSpace(c)
+		if trimmed == "" {
+			return ""
+		}
+		return lipgloss.Color(sanitizeColor(trimmed))
 	}
 
 	theme := Theme{
@@ -531,9 +556,18 @@ func (tl *ThemeLoader) ListThemes() []string {
 }
 
 func (tl *ThemeLoader) ExportDefaults(destDir string) error {
-	if err := os.MkdirAll(destDir, 0750); err != nil {
+	if strings.TrimSpace(destDir) == "" {
+		return fmt.Errorf("destination directory cannot be empty")
+	}
+	if err := os.MkdirAll(destDir, 0700); err != nil {
 		return fmt.Errorf("could not create themes directory: %w", err)
 	}
+
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return fmt.Errorf("could not open themes directory: %w", err)
+	}
+	defer root.Close()
 
 	entries, err := embeddedThemes.ReadDir("themes")
 	if err != nil {
@@ -550,13 +584,40 @@ func (tl *ThemeLoader) ExportDefaults(destDir string) error {
 			return fmt.Errorf("could not read embedded theme %s: %w", entry.Name(), err)
 		}
 
-		destPath := filepath.Join(destDir, entry.Name())
-		if err := os.WriteFile(destPath, data, 0600); err != nil {
+		if err := writeFileAtomicInRoot(root, entry.Name(), data, 0600); err != nil {
 			return fmt.Errorf("could not write theme %s: %w", entry.Name(), err)
 		}
 	}
 
 	return nil
+}
+
+func writeFileAtomicInRoot(root *os.Root, name string, data []byte, perm os.FileMode) error {
+	tmpName := fmt.Sprintf(".%s.tmp-%d", name, os.Getpid())
+	defer func() {
+		_ = root.Remove(tmpName)
+	}()
+
+	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, perm)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return root.Rename(tmpName, name)
 }
 
 func (tl *ThemeLoader) GetUserThemesDir() string {

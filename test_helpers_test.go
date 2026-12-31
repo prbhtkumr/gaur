@@ -39,6 +39,16 @@ func setTestRunner(tb testing.TB, r CommandRunner) {
 	})
 }
 
+// setTestLookPath temporarily overrides lookPath and restores it via t.Cleanup.
+func setTestLookPath(tb testing.TB, fn func(string) (string, error)) {
+	tb.Helper()
+	oldLookPath := lookPath
+	lookPath = fn
+	tb.Cleanup(func() {
+		lookPath = oldLookPath
+	})
+}
+
 // stripSGR removes only legitimate style sequences (ESC[...m)
 func stripSGR(s string) string {
 	var b strings.Builder

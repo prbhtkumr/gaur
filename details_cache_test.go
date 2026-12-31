@@ -127,8 +127,8 @@ func TestDetailsCache_ModeCacheSelectiveBypassesCache(t *testing.T) {
 	m.selectedIndex = 0
 	m.detailsCache["pkg-b"] = "details b"
 
-	// Standard navigation in cache selective mode (down moves to index 1)
-	newModel, cmd := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	// Bottom-up navigation in cache selective mode (up moves to index 1)
+	newModel, cmd := m.Update(tea.KeyMsg{Type: tea.KeyUp})
 	m = newModel.(*model)
 
 	if m.selectedIndex != 1 {

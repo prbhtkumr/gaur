@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/pelletier/go-toml/v2"
@@ -15,6 +17,8 @@ const (
 	defaultConfigFile     = "config.toml"
 	textInputCharLimit    = 100
 	textInputDefaultWidth = 50
+	maxConfigFileSize     = 1 << 20 // 1 MiB
+	maxDebounceMs         = 5000
 )
 
 // DefaultConfig returns the fallback configuration
@@ -72,15 +76,15 @@ func LoadConfig() (Config, error) {
 		return DefaultConfig(), fmt.Errorf("config path must be absolute")
 	}
 
-	// Ensure directory exists with restrictive permissions (0750 or less)
+	// Ensure directory exists with restrictive permissions (0700)
 	if _, err := os.Stat(fullDir); os.IsNotExist(err) {
-		if err := os.MkdirAll(fullDir, 0750); err != nil {
+		if err := os.MkdirAll(fullDir, 0700); err != nil {
 			return DefaultConfig(), err
 		}
 	}
 
-	// Ensure config file exists, if not write default
-	if _, err := os.Stat(cleanPath); os.IsNotExist(err) {
+	// Ensure config file exists, if not write default (use Lstat so symlinks are not overwritten)
+	if _, err := os.Lstat(cleanPath); os.IsNotExist(err) {
 		cfg := DefaultConfig()
 		if err := saveConfig(cleanPath, cfg); err != nil {
 			return cfg, nil // Return default even if save fails
@@ -88,10 +92,30 @@ func LoadConfig() (Config, error) {
 		return cfg, nil
 	}
 
-	// Read and parse using the cleaned path
-	data, err := os.ReadFile(cleanPath) // #nosec G304 - path is constructed from trusted os.UserConfigDir()
+	// Read and parse using the cleaned path, rejecting symlinks, non-regular files, and oversized files
+	f, err := os.OpenFile(cleanPath, os.O_RDONLY|syscall.O_NOFOLLOW, 0) // #nosec G304 - path is constructed from trusted os.UserConfigDir()
 	if err != nil {
 		return DefaultConfig(), err
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return DefaultConfig(), err
+	}
+	if !fi.Mode().IsRegular() {
+		return DefaultConfig(), fmt.Errorf("config file must be a regular file")
+	}
+	if fi.Size() > maxConfigFileSize {
+		return DefaultConfig(), fmt.Errorf("config file exceeds maximum allowed size (%d bytes)", maxConfigFileSize)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigFileSize+1))
+	if err != nil {
+		return DefaultConfig(), err
+	}
+	if len(data) > maxConfigFileSize {
+		return DefaultConfig(), fmt.Errorf("config file exceeds maximum allowed size (%d bytes)", maxConfigFileSize)
 	}
 
 	cfg := DefaultConfig()
@@ -133,42 +157,48 @@ func ValidateConfig(c *Config) {
 	c.Commands.InstallFlags = validateInstallFlags(c.Commands.InstallFlags)
 	c.Commands.RemoveFlags = validateRemoveFlags(c.Commands.RemoveFlags)
 
+	// Validate Startup.DefaultMode
+	defaultMode := strings.ToLower(strings.TrimSpace(c.Startup.DefaultMode))
+	switch defaultMode {
+	case "dashboard", "install", "remove", "update":
+		c.Startup.DefaultMode = defaultMode
+	case "dash":
+		c.Startup.DefaultMode = "dashboard"
+	default:
+		if defaultMode != "" {
+			LogWarn("CONFIG", "Unsupported default mode '%s'. Resetting to 'install'.", c.Startup.DefaultMode)
+		}
+		c.Startup.DefaultMode = "install"
+	}
+
+	// Validate UI.BorderType
+	borderType := strings.ToLower(strings.TrimSpace(c.UI.BorderType))
+	switch borderType {
+	case "rounded", "normal", "thick", "double":
+		c.UI.BorderType = borderType
+	default:
+		if borderType != "" {
+			LogWarn("CONFIG", "Unsupported border type '%s'. Resetting to 'rounded'.", c.UI.BorderType)
+		}
+		c.UI.BorderType = "rounded"
+	}
+
 	// Guard DebounceMs
 	if c.Advanced.DebounceMs <= 0 {
 		c.Advanced.DebounceMs = 150
+	} else if c.Advanced.DebounceMs > maxDebounceMs {
+		LogWarn("CONFIG", "DebounceMs %d exceeds maximum (%d). Clamping.", c.Advanced.DebounceMs, maxDebounceMs)
+		c.Advanced.DebounceMs = maxDebounceMs
 	}
 
 	// Clean and validate CacheDir if provided (S-08)
 	if c.Advanced.CacheDir != "" {
-		cleaned := filepath.Clean(c.Advanced.CacheDir)
-		isAllowed := false
-
-		// 1. System pacman cache root
-		if cleaned == "/var/cache/pacman/pkg" || strings.HasPrefix(cleaned, "/var/cache/pacman/pkg/") {
-			isAllowed = true
-		}
-
-		// 2. User XDG cache root
-		if xdgCache := os.Getenv("XDG_CACHE_HOME"); xdgCache != "" {
-			cleanXDG := filepath.Clean(xdgCache)
-			if cleaned == cleanXDG || strings.HasPrefix(cleaned, cleanXDG+string(filepath.Separator)) {
-				isAllowed = true
-			}
-		}
-
-		// 3. User ~/.cache root
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			dotCache := filepath.Join(home, ".cache")
-			if cleaned == dotCache || strings.HasPrefix(cleaned, dotCache+string(filepath.Separator)) {
-				isAllowed = true
-			}
-		}
-
-		if !isAllowed || !filepath.IsAbs(cleaned) {
+		resolved, ok := resolveAllowedCacheDir(c.Advanced.CacheDir)
+		if !ok {
 			LogWarn("CONFIG", "Cache directory '%s' is not in allowed cache roots. Resetting to default.", c.Advanced.CacheDir)
 			c.Advanced.CacheDir = ""
 		} else {
-			c.Advanced.CacheDir = cleaned
+			c.Advanced.CacheDir = resolved
 		}
 	}
 
@@ -197,6 +227,147 @@ func ValidateConfig(c *Config) {
 	if len(c.Keys.Search) == 0 {
 		c.Keys.Search = def.Keys.Search
 	}
+}
+
+// isBroadSystemDir reports whether cleanPath is root or an overly broad system/home directory.
+func isBroadSystemDir(cleanPath string) bool {
+	switch cleanPath {
+	case "/", "/var", "/var/cache", "/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
+		"/opt", "/home", "/root", "/tmp", "/dev", "/proc", "/sys", "/run", "/boot", "/srv", "/mnt":
+		return true
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" && cleanPath == filepath.Clean(home) {
+		return true
+	}
+	return false
+}
+
+// isPathWithinRoot reports whether target is equal to root or nested strictly inside root.
+func isPathWithinRoot(target, root string) bool {
+	cleanTarget := filepath.Clean(target)
+	cleanRoot := filepath.Clean(root)
+	if !filepath.IsAbs(cleanTarget) || !filepath.IsAbs(cleanRoot) {
+		return false
+	}
+	if cleanTarget == cleanRoot {
+		return true
+	}
+	return strings.HasPrefix(cleanTarget, cleanRoot+string(filepath.Separator))
+}
+
+// evalPathWithFallback resolves symlinks for path. If path does not yet exist, it resolves
+// the nearest existing ancestor and appends the missing tail. If path itself is a symlink,
+// or an existing path resolves to a different location, it returns (resolved, false, nil)
+// so callers can reject symlink escapes.
+func evalPathWithFallback(cleaned string) (string, bool, error) {
+	if fi, err := os.Lstat(cleaned); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", true, nil
+		}
+		resolved, err := filepath.EvalSymlinks(cleaned)
+		if err != nil {
+			return "", false, err
+		}
+		return resolved, resolved != cleaned, nil
+	} else if !os.IsNotExist(err) {
+		return "", false, err
+	}
+
+	// Walk up to the nearest existing ancestor
+	cur := cleaned
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned, false, nil
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		fi, err := os.Lstat(cur)
+		if err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return "", true, nil
+			}
+			resolvedAncestor, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return "", false, err
+			}
+			hasSymlink := resolvedAncestor != cur
+			joined := filepath.Join(append([]string{resolvedAncestor}, tail...)...)
+			return joined, hasSymlink, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", false, err
+		}
+	}
+}
+
+// isAllowedXDGCache checks that XDG_CACHE_HOME is absolute and not overly broad.
+func isAllowedXDGCache(xdgCache string) (string, bool) {
+	if xdgCache == "" {
+		return "", false
+	}
+	cleanXDG := filepath.Clean(xdgCache)
+	if !filepath.IsAbs(cleanXDG) || isBroadSystemDir(cleanXDG) {
+		return "", false
+	}
+	resolved, _, err := evalPathWithFallback(cleanXDG)
+	if err != nil || isBroadSystemDir(resolved) {
+		return "", false
+	}
+	return resolved, true
+}
+
+// resolveAllowedCacheDir validates that raw is an absolute, non-symlink path within allowed cache roots.
+func resolveAllowedCacheDir(raw string) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	cleaned := filepath.Clean(raw)
+	if !filepath.IsAbs(cleaned) || isBroadSystemDir(cleaned) {
+		return "", false
+	}
+
+	resolved, hasSymlink, err := evalPathWithFallback(cleaned)
+	if err != nil || hasSymlink || isBroadSystemDir(resolved) {
+		return "", false
+	}
+
+	// 1. System pacman cache root
+	if isPathWithinRoot(resolved, "/var/cache/pacman/pkg") {
+		return resolved, true
+	}
+
+	// 2. User XDG cache root (validated to be absolute and not overly broad)
+	if xdgResolved, ok := isAllowedXDGCache(os.Getenv("XDG_CACHE_HOME")); ok {
+		if isPathWithinRoot(resolved, xdgResolved) {
+			return resolved, true
+		}
+	}
+
+	// 3. User ~/.cache root
+	if home, err := os.UserHomeDir(); err == nil && home != "" && filepath.IsAbs(home) {
+		dotCache := filepath.Join(home, ".cache")
+		dotCacheResolved, _, err := evalPathWithFallback(dotCache)
+		if err == nil && !isBroadSystemDir(dotCacheResolved) && isPathWithinRoot(resolved, dotCacheResolved) {
+			return resolved, true
+		}
+	}
+
+	return "", false
+}
+
+// resolveAllowedUserCacheDir validates that raw is an absolute, non-symlink path within allowed
+// user-writable cache roots (XDG_CACHE_HOME or ~/.cache), excluding the system pacman cache.
+func resolveAllowedUserCacheDir(raw string) (string, bool) {
+	resolved, ok := resolveAllowedCacheDir(raw)
+	if !ok {
+		return "", false
+	}
+	if isPathWithinRoot(resolved, "/var/cache/pacman/pkg") {
+		return "", false
+	}
+	return resolved, true
 }
 
 func saveConfig(path string, cfg Config) error {

@@ -173,7 +173,7 @@ func TestParseInstalledPackages(t *testing.T) {
 func TestRealCommandRunnerRunWithStderrScan(t *testing.T) {
 	r := RealCommandRunner{}
 	var lines []string
-	err := r.RunWithStderrScan("sh", func(line string) {
+	err := r.RunWithStderrScan(context.Background(), "sh", func(line string) {
 		lines = append(lines, line)
 	}, "-c", "echo line1 >&2; echo line2 >&2")
 	if err != nil {
@@ -187,7 +187,7 @@ func TestRealCommandRunnerRunWithStderrScan(t *testing.T) {
 func TestMockCommandRunnerRunWithStderrScan(t *testing.T) {
 	var capturedName string
 	mock := &MockCommandRunner{
-		RunWithStderrScanFunc: func(name string, onLine func(string), args ...string) error {
+		RunWithStderrScanFunc: func(ctx context.Context, name string, onLine func(string), args ...string) error {
 			capturedName = name
 			if onLine != nil {
 				onLine("progress 1")
@@ -198,7 +198,7 @@ func TestMockCommandRunnerRunWithStderrScan(t *testing.T) {
 	}
 
 	var scanned []string
-	err := mock.RunWithStderrScan("sudo", func(line string) {
+	err := mock.RunWithStderrScan(context.Background(), "sudo", func(line string) {
 		scanned = append(scanned, line)
 	}, "reflector")
 

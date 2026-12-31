@@ -7,7 +7,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/prbhtkumr/gaur"
 license=('GPL-3.0-only')
 depends=('fzf' 'pacman-contrib' 'glibc')
-makedepends=('go>=1.21')
+makedepends=('go>=1.26')
 optdepends=(
     'paru: AUR helper (recommended)'
     'yay: AUR helper (alternative)'

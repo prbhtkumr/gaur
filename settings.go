@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/pelletier/go-toml/v2"
 )
 
 func (m *model) initSettings() {
@@ -79,42 +78,62 @@ func (m *model) updateConfigFromSettings() {
 
 	switch item.ConfigKey {
 	case "commands.aur_helper":
-		m.config.Commands.AurHelper = val
+		if m.config.Commands.AurHelper != val {
+			m.config.Commands.AurHelper = val
+			m.settingsDirty = true
+		}
 	case "ui.theme":
-		m.config.UI.Theme = val
+		if m.config.UI.Theme != val {
+			m.config.UI.Theme = val
+			m.settingsDirty = true
+		}
 		if theme, ok := m.themeLoader.GetThemeByConfigName(val); ok {
 			m.theme = theme
 			setTheme(theme)
 		}
 	case "startup.default_mode":
-		m.config.Startup.DefaultMode = val
+		if m.config.Startup.DefaultMode != val {
+			m.config.Startup.DefaultMode = val
+			m.settingsDirty = true
+		}
 	case "ui.border_type":
-		m.config.UI.BorderType = val
+		if m.config.UI.BorderType != val {
+			m.config.UI.BorderType = val
+			m.settingsDirty = true
+		}
 	case "logging.level":
-		m.config.Logging.Level = val
-		SetLogLevel(LogLevelFromString(val))
-		LogInfo("SETTINGS", "Log level changed to %s", val)
+		if m.config.Logging.Level != val {
+			m.config.Logging.Level = val
+			m.settingsDirty = true
+			SetLogLevel(LogLevelFromString(val))
+			LogInfo("SETTINGS", "Log level changed to %s", val)
+		}
 	}
 }
 
 func (m *model) saveSettingsToDisk() {
+	if !m.settingsDirty {
+		return
+	}
+
 	configDir, err := os.UserConfigDir()
 	if err != nil {
 		LogError("SETTINGS", "Failed to get user config dir: %v", err)
 		return
 	}
 
-	configPath := filepath.Join(configDir, "gaur", "config.toml")
-
-	data, err := toml.Marshal(m.config)
-	if err != nil {
-		LogError("SETTINGS", "Failed to marshal settings: %v", err)
+	dir := filepath.Join(configDir, defaultConfigDir)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		LogError("SETTINGS", "Failed to create config dir %s: %v", dir, err)
 		return
 	}
 
-	if err := os.WriteFile(configPath, data, 0600); err != nil {
+	configPath := filepath.Join(dir, defaultConfigFile)
+	if err := saveConfig(configPath, m.config); err != nil {
 		LogError("SETTINGS", "Failed to write config file %s: %v", configPath, err)
+		return
 	}
+	m.settingsDirty = false
 }
 
 func (m *model) getBorderStyle() lipgloss.Border {
