@@ -50,30 +50,32 @@ func getPackageDetails(m *model, pkg Package) tea.Cmd {
 	activeRunner := m.getRunner()
 	driver := GetAurDriver(cfg.Commands.AurHelper)
 	helperName := driver.Name()
+	target := m.packageKey(pkg)
+	install := m.mode == modeInstall
 
 	return func() tea.Msg {
-		if !isValidPackageName(pkg.Name) {
-			return packageDetailsMsg{details: "Invalid package name", packageName: pkg.Name, err: fmt.Errorf("invalid package name: %s", pkg.Name)}
+		if !isValidPackageName(pkg.Name) || (install && pkg.Source != "" && !isValidRepoName(pkg.Source)) {
+			return packageDetailsMsg{details: "Invalid package name", packageName: target, err: fmt.Errorf("invalid package name: %s", pkg.Name)}
 		}
 
 		// Use -Qi for purely local lookup if we explicitly want installed version dash.
 		// However, for updates/installs, we want -Si (remote dash).
 		// We execute this with a timeout to prevent UI freezes on slow networks during rapid scrolling.
 		arg := "-Si"
-		if pkg.Installed && pkg.Source == "unknown" {
+		if !install && pkg.Installed && pkg.Source == "unknown" {
 			// Only fallback to Qi if it's an orphaned/unknown local package
 			arg = "-Qi"
 		}
 
-		args := []string{"--noconfirm", arg, "--", pkg.Name}
+		args := []string{"--noconfirm", arg, "--", target}
 		ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
 		defer cancel()
 		out, err := activeRunner.RunContext(ctx, helperName, args...)
 		if err != nil {
-			return packageDetailsMsg{details: "Failed to get package details", packageName: pkg.Name, err: err}
+			return packageDetailsMsg{details: "Failed to get package details", packageName: target, err: err}
 		}
 
-		return packageDetailsMsg{details: sanitizeUntrusted(string(out)), packageName: pkg.Name}
+		return packageDetailsMsg{details: sanitizeUntrusted(string(out)), packageName: target}
 	}
 }
 
@@ -110,7 +112,16 @@ func checkDependencies() error {
 
 // executePackageOperationInTerminal runs the AUR helper interactively for a package operation.
 func executePackageOperationInTerminal(m *model, op confirmationType, action string, packages []string) tea.Cmd {
-	validNames, _ := sanitizePackageNames(packages)
+	validate := isValidPackageName
+	if op == confirmInstall {
+		validate = isValidInstallTarget
+	}
+	var validNames []string
+	for _, target := range packages {
+		if validate(target) {
+			validNames = append(validNames, target)
+		}
+	}
 	LogCommand(action, validNames)
 
 	if len(validNames) == 0 {

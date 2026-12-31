@@ -181,7 +181,7 @@ func (m *model) renderUpdateSelectiveView(helpText string, innerWidth, innerHeig
 // renderPackageListItem formats a single package row for package list views.
 func (m *model) renderPackageListItem(pkg Package, index int, maxWidth int, showVersion bool, showInstalledBadge bool) string {
 	marker := " "
-	if m.markedPackages[pkg.Name] {
+	if m.markedPackages[m.packageKey(pkg)] {
 		marker = "*"
 	}
 	prefix := " " + marker
@@ -819,10 +819,14 @@ func (m *model) resolvePackages(names []string) []Package {
 		cleanName := sanitizeUntrusted(name)
 		if pkg := m.getPackageByName(name); pkg != nil {
 			cp := *pkg
-			cp.Name = cleanName
+			cp.Name = sanitizeUntrusted(pkg.Name)
 			packages = append(packages, cp)
 		} else {
-			packages = append(packages, Package{Name: cleanName})
+			if repo, pkgName, ok := strings.Cut(cleanName, "/"); ok {
+				packages = append(packages, Package{Source: repo, Name: pkgName})
+			} else {
+				packages = append(packages, Package{Name: cleanName})
+			}
 		}
 	}
 	return packages
@@ -1039,6 +1043,8 @@ func (m *model) renderConfirmationDialog(innerWidth, innerHeight int, activeColo
 				sourceBadge := sourceStyle(pkg.Source).Render(sourceName)
 				paddedSourceBadge := sourceBadge + strings.Repeat(" ", max(0, maxRepoWidth-len(sourceName)))
 				line = fmt.Sprintf("  • %s %s %s", paddedSourceBadge, packageNameStyle.Render(pkg.Name), packageVersionStyle.Render(pkg.Version))
+			} else if m.confirmType == confirmInstall && pkg.Source != "" {
+				line = "  • " + packageNameStyle.Render(pkg.String())
 			} else if pkg.Version == "HEADER" {
 				line = lipgloss.NewStyle().Bold(true).Foreground(currentTheme.TitleColor).Render(pkg.Name)
 			} else if m.confirmType == confirmCleanRemoved || m.confirmType == confirmCleanSelective {

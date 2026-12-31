@@ -135,8 +135,8 @@ func TestParseRepoFilter(t *testing.T) {
 		{
 			name:        "mixed invalid and valid",
 			input:       "za:vim",
-			wantFilters: map[string]bool{"aur": true},
-			wantQuery:   "vim",
+			wantFilters: nil,
+			wantQuery:   "za:vim",
 		},
 	}
 

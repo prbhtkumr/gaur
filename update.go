@@ -605,24 +605,33 @@ func (m *model) handleNavigation(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// Only install candidates distinguish providers of the same package.
+func (m *model) packageKey(pkg Package) string {
+	if m.mode == modeInstall && pkg.Source != "" {
+		return pkg.String()
+	}
+	return pkg.Name
+}
+
 func (m *model) handleMarking() (tea.Model, tea.Cmd) {
 	pkg := m.selectedPackage()
 	if pkg == nil {
 		return m, nil
 	}
+	key := m.packageKey(*pkg)
 	if m.mode == modeCacheSelective {
-		if m.markedPackages[pkg.Name] {
+		if m.markedPackages[key] {
 			m.cacheToFree -= pkg.SizeBytes
-			delete(m.markedPackages, pkg.Name)
+			delete(m.markedPackages, key)
 		} else {
 			m.cacheToFree += pkg.SizeBytes
-			m.markedPackages[pkg.Name] = true
+			m.markedPackages[key] = true
 		}
 	} else {
-		if m.markedPackages[pkg.Name] {
-			delete(m.markedPackages, pkg.Name)
+		if m.markedPackages[key] {
+			delete(m.markedPackages, key)
 		} else {
-			m.markedPackages[pkg.Name] = true
+			m.markedPackages[key] = true
 		}
 	}
 	return m, nil
@@ -638,7 +647,7 @@ func (m *model) handleActionTrigger() (tea.Model, tea.Cmd) {
 		if len(pkgs) == 0 {
 			p := m.selectedPackage()
 			if p != nil {
-				pkgs = []string{p.Name}
+				pkgs = []string{m.packageKey(*p)}
 			}
 		}
 		if len(pkgs) > 0 {
@@ -820,10 +829,8 @@ func (m *model) performFiltering() tea.Cmd {
 		// Trigger AUR search if query is long enough and different from last AUR search
 		repoFilters, searchQuery := parseRepoFilter(query)
 
-		// Check if we should search AUR:
-		// 1. No repo filters are applied (global search)
-		// 2. OR the 'aur' filter is explicitly requested
-		shouldSearchAUR := len(repoFilters) == 0 || repoFilters["aur"]
+		// Don't send a partially typed repo:<name>: prefix to the AUR.
+		shouldSearchAUR := repoFilters["aur"] || (len(repoFilters) == 0 && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(query)), "repo:"))
 
 		// Always update the status display if the user is typing a new query
 		if shouldSearchAUR && len(searchQuery) >= minSearchQueryLen {
@@ -836,10 +843,7 @@ func (m *model) performFiltering() tea.Cmd {
 				m.searchStatus = fmt.Sprintf("Searching AUR for \"%s\"...", sanitizeUntrusted(searchQuery))
 			}
 		} else {
-			m.searchStatus = ""
-			if searchQuery == "" || !shouldSearchAUR || len(searchQuery) < minSearchQueryLen {
-				m.aurPackages = nil // Clear results if query is empty, filtered out, or too short
-			}
+			m.resetAURSearch()
 		}
 
 		if shouldSearchAUR && len(searchQuery) >= minSearchQueryLen && searchQuery != m.lastAURQuery && !m.searchingAUR {
@@ -917,58 +921,36 @@ func (m *model) ensureDetailsLoaded(pkg *Package) tea.Cmd {
 		m.loadingDetails = false
 		m.packageDetails = ""
 		m.detailsForPackage = ""
+		m.pendingDetailsPackage = ""
 		return nil
 	}
-	if cached, ok := m.detailsCache[pkg.Name]; ok {
+	key := m.packageKey(*pkg)
+	m.detailsForPackage = key
+	if cached, ok := m.detailsCache[key]; ok {
 		m.packageDetails = cached
 		m.loadingDetails = false
-		m.detailsForPackage = pkg.Name
 		m.pendingDetailsPackage = ""
 		return nil
 	}
 	m.loadingDetails = true
-	m.pendingDetailsPackage = pkg.Name
+	m.pendingDetailsPackage = key
 	return debouncePackageDetails(m, m.pendingDetailsPackage)
 }
 
 func (m *model) getPackageByName(name string) *Package {
-	// 1. Check currently filtered list (fastest)
+	repo, pkgName, qualified := strings.Cut(name, "/")
+	if !qualified {
+		pkgName = name
+	}
 	list := m.filtered
 	if m.mode == modeRemove {
 		list = m.filteredInstalled
 	}
-	for i := range list {
-		if list[i].Name == name {
-			return &list[i]
-		}
-	}
-
-	// 2. Check full source lists if not found in filtered
-	// Check installed packages (for removal/updates)
-	for i := range m.installed {
-		if m.installed[i].Name == name {
-			return &m.installed[i]
-		}
-	}
-
-	// Check repo packages (for installation)
-	for i := range m.repoPackages {
-		if m.repoPackages[i].Name == name {
-			return &m.repoPackages[i]
-		}
-	}
-
-	// Check AUR packages (for installation)
-	for i := range m.aurPackages {
-		if m.aurPackages[i].Name == name {
-			return &m.aurPackages[i]
-		}
-	}
-
-	// Check pending updates
-	for i := range m.pendingUpdates {
-		if m.pendingUpdates[i].Name == name {
-			return &m.pendingUpdates[i]
+	for _, packages := range [][]Package{list, m.installed, m.repoPackages, m.aurPackages, m.pendingUpdates} {
+		for i := range packages {
+			if packages[i].Name == pkgName && (!qualified || packages[i].Source == repo) {
+				return &packages[i]
+			}
 		}
 	}
 

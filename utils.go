@@ -237,6 +237,18 @@ func isValidPackageName(name string) bool {
 	return true
 }
 
+func isValidRepoName(name string) bool {
+	return isValidPackageName(name) && !strings.Contains(name, "@")
+}
+
+func isValidInstallTarget(target string) bool {
+	repo, name, qualified := strings.Cut(target, "/")
+	if !qualified {
+		return isValidPackageName(target)
+	}
+	return isValidRepoName(repo) && isValidPackageName(name)
+}
+
 // sanitizePackageNames filters a list of package names to only include valid ones.
 // Returns the filtered list and a boolean indicating if all names were valid.
 func sanitizePackageNames(names []string) ([]string, bool) {
@@ -257,7 +269,7 @@ func parsePackageRepoMap(out []byte) map[string]string {
 	repoMap := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {
 		parts := strings.Fields(line)
-		if len(parts) >= 2 {
+		if len(parts) >= 2 && repoMap[parts[1]] == "" {
 			repoMap[parts[1]] = parts[0]
 		}
 	}
@@ -347,15 +359,12 @@ func computeMatchIndices(pkg Package, query string) []int {
 		return nil
 	}
 
-	// Determine the string being displayed
-	var pkgStr string
+	// fzf searches only the name. Offset matches into the displayed source/name.
+	offset := 0
 	if pkg.Source != "" {
-		pkgStr = pkg.Source + "/" + pkg.Name
-	} else {
-		pkgStr = pkg.Name
+		offset = len(pkg.Source) + 1
 	}
-
-	pkgLower := strings.ToLower(pkgStr)
+	pkgLower := strings.ToLower(pkg.Name)
 	queryLower := strings.ToLower(query)
 
 	var indices []int
@@ -363,7 +372,7 @@ func computeMatchIndices(pkg Package, query string) []int {
 	// Priority 1: Exact substring match
 	if idx := strings.Index(pkgLower, queryLower); idx != -1 {
 		for i := 0; i < len(queryLower); i++ {
-			indices = append(indices, idx+i)
+			indices = append(indices, offset+idx+i)
 		}
 		return indices
 	}
@@ -377,7 +386,7 @@ func computeMatchIndices(pkg Package, query string) []int {
 		found := false
 		for currentPkgIdx < len(pkgRunes) {
 			if pkgRunes[currentPkgIdx] == qr {
-				indices = append(indices, currentPkgIdx)
+				indices = append(indices, offset+currentPkgIdx)
 				currentPkgIdx++
 				found = true
 				break
@@ -548,11 +557,21 @@ func parseRepoFilter(input string) (map[string]bool, string) {
 	prefix := strings.ToLower(input[:colonIdx])
 	searchQuery := strings.TrimSpace(input[colonIdx+1:])
 
+	if prefix == "repo" {
+		repo, query, ok := strings.Cut(input[colonIdx+1:], ":")
+		if !ok || !isValidRepoName(repo) {
+			return nil, input
+		}
+		return map[string]bool{repo: true}, strings.TrimSpace(query)
+	}
+
 	repoFilters := make(map[string]bool)
 	for _, ch := range prefix {
-		if repo, ok := repoFilterChars[ch]; ok {
-			repoFilters[repo] = true
+		repo, ok := repoFilterChars[ch]
+		if !ok {
+			return nil, input
 		}
+		repoFilters[repo] = true
 	}
 
 	if len(repoFilters) == 0 {
@@ -631,9 +650,8 @@ func parsePackageOutput(output string) []Package {
 			continue
 		}
 
-		source := sanitizeUntrusted(parts[0])
-		name := sanitizeUntrusted(parts[1])
-		if !isValidPackageName(name) {
+		source, name := parts[0], parts[1]
+		if !isValidRepoName(source) || !isValidPackageName(name) {
 			continue
 		}
 

@@ -137,6 +137,7 @@ right pane scrolls the details.
 | install | `e:` | extra repository |
 | install | `m:` | multilib repository |
 | install | `a:` | AUR only |
+| install | `repo:<name>:` | exact repository name (case-sensitive), e.g. `repo:chaotic-aur:demo`. Leave the query empty to list the entire repository. |
 | remove | `t:` | all installed packages |
 | remove | `e:` / `l:` | explicitly installed |
 | remove | `f:` / `a:` | foreign (AUR) packages |

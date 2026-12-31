@@ -22,7 +22,7 @@ func TestMarkedPackagesIsolationOnModeSwitch(t *testing.T) {
 
 	// 1. Mark a package in Install mode
 	m.handleMarking()
-	if !m.markedPackages["vim"] {
+	if !m.markedPackages["extra/vim"] {
 		t.Fatal("Expected vim to be marked in Install mode")
 	}
 
@@ -79,7 +79,7 @@ func TestMarkedPackagesPersistenceDuringFiltering(t *testing.T) {
 	// Mark vim
 	m.selectedIndex = 0
 	m.handleMarking()
-	if !m.markedPackages["vim"] {
+	if !m.markedPackages["extra/vim"] {
 		t.Fatal("vim should be marked")
 	}
 
@@ -87,14 +87,14 @@ func TestMarkedPackagesPersistenceDuringFiltering(t *testing.T) {
 	m.textInput.SetValue("neo")
 	m.performFiltering()
 
-	if !m.markedPackages["vim"] {
+	if !m.markedPackages["extra/vim"] {
 		t.Error("vim should remain marked even if filtered out of view")
 	}
 }
 
 func TestMarkedPackagesClearedOnCancel(t *testing.T) {
 	m := testModel(t, modeInstall, DefaultConfig())
-	m.markedPackages["vim"] = true
+	m.markedPackages["extra/vim"] = true
 
 	m.keys.Cancel = key.NewBinding(key.WithKeys("esc"))
 	resModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})

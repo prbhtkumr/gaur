@@ -36,11 +36,11 @@ func loadRepoPackagesWithContext(ctx context.Context, r ...CommandRunner) tea.Cm
 			if len(parts) < 3 {
 				continue
 			}
-			if !isValidPackageName(parts[1]) {
+			if !isValidRepoName(parts[0]) || !isValidPackageName(parts[1]) {
 				continue
 			}
 			pkg := Package{
-				Source:    sanitizeUntrusted(parts[0]),
+				Source:    parts[0],
 				Name:      parts[1],
 				Version:   sanitizeUntrusted(parts[2]),
 				Installed: installedSet[parts[1]] || (len(parts) > 3 && parts[3] == "[installed]"),

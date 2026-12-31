@@ -16,6 +16,31 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
+// pacman -Sl marks every provider of an installed name. Prefer an exact
+// version match, retaining repository priority among equally good matches.
+func installedRepoDistribution(out []byte) map[string]int {
+	type provider struct {
+		repo  string
+		exact bool
+	}
+	selected := make(map[string]provider)
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 || (fields[3] != "[installed]" && fields[3] != "[installed:") {
+			continue
+		}
+		exact := fields[3] == "[installed]"
+		if prev, ok := selected[fields[1]]; !ok || (exact && !prev.exact) {
+			selected[fields[1]] = provider{fields[0], exact}
+		}
+	}
+	dist := make(map[string]int)
+	for _, pkg := range selected {
+		dist[pkg.repo]++
+	}
+	return dist
+}
+
 func getDashboardData(c *Config, r ...CommandRunner) tea.Cmd {
 	return getDashboardDataWithContext(context.Background(), c, r...)
 }
@@ -128,16 +153,7 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 			defer wg.Done()
 			out, err := activeRunner.RunContext(ctx, "pacman", "-Sl")
 			if err == nil {
-				dist := make(map[string]int)
-				lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-				for _, line := range lines {
-					if strings.Contains(line, "[installed") {
-						parts := strings.Fields(line)
-						if len(parts) > 0 {
-							dist[parts[0]]++
-						}
-					}
-				}
+				dist := installedRepoDistribution(out)
 				dataMu.Lock()
 				data.RepoDistribution = dist
 				dataMu.Unlock()
@@ -791,11 +807,11 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 		multilibCount := m.dashboard.RepoDistribution["multilib"]
 		aurCount := m.dashboard.ForeignPackages
 
-		// Calculate "Other" packages (any repo not in core/extra/multilib, or manually installed)
-		accounted := coreCount + extraCount + multilibCount + aurCount
-		otherCount := m.dashboard.TotalPackages - accounted
-		if otherCount < 0 {
-			otherCount = 0
+		otherCount := 0
+		for repo, count := range m.dashboard.RepoDistribution {
+			if repo != "core" && repo != "extra" && repo != "multilib" {
+				otherCount += count
+			}
 		}
 
 		allStats := []repoStat{

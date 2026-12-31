@@ -281,7 +281,7 @@ func (m *model) refreshAll() tea.Cmd {
 	)
 }
 
-func (m *model) resetSearchState() {
+func (m *model) resetAURSearch() {
 	if m.aurCancelFunc != nil {
 		m.aurCancelFunc()
 		m.aurCancelFunc = nil
@@ -292,9 +292,13 @@ func (m *model) resetSearchState() {
 	m.searchStatus = ""
 	m.searchError = false
 	m.searchTerm = ""
+	m.aurPackages = nil
+}
+
+func (m *model) resetSearchState() {
+	m.resetAURSearch()
 	m.textInput.SetValue("")
 	m.lastQuery = ""
-	m.aurPackages = nil
 }
 
 func (m *model) resetSelectionPanel() {
