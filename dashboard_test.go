@@ -171,7 +171,7 @@ func TestDashboardRendering(t *testing.T) {
 	foundRepoLabels := false
 	foundRepoCounts := false
 	for _, line := range lines {
-		if strings.Contains(line, "Core") && strings.Contains(line, "Extra") && strings.Contains(line, "AUR") {
+		if strings.Contains(line, "Core") && strings.Contains(line, "Extra") && strings.Contains(line, "Foreign") {
 			foundRepoLabels = true
 		}
 		if strings.Contains(line, "100") && strings.Contains(line, "800") && strings.Contains(line, "50") {

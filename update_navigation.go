@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func (m *model) handleNavigation(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -459,7 +460,16 @@ func (m *model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 func (m *model) recalculateTextInputWidth() {
 	if m.mode == modeInstall {
 		// Leave room for hints "c: e: m: a:" (11 chars) + padding (3 chars)
-		m.textInput.Width = max(20, m.width-20)
+		baseWidth := max(20, m.width-20)
+		if len(m.customRepos) > 0 {
+			availableWidth := m.width - 2
+			_, _, inputPaneWidth := m.installFilterHints(availableWidth, nil)
+			promptWidth := lipgloss.Width(m.textInput.Prompt)
+			hintAwareWidth := max(20, inputPaneWidth-promptWidth-1)
+			m.textInput.Width = min(baseWidth, hintAwareWidth)
+			return
+		}
+		m.textInput.Width = baseWidth
 	} else {
 		m.textInput.Width = max(20, m.width-6)
 	}

@@ -115,6 +115,7 @@ type model struct {
 	height             int
 	statusMessage      string
 	repoPackages       []Package       // All repo packages from local cache
+	customRepos        []string        // Sorted unique custom repo names from repoPackages
 	aurPackages        []Package       // AUR packages from last search
 	installedSet       map[string]bool // Quick lookup for installed packages
 	packages           []Package

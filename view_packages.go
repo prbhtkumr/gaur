@@ -276,6 +276,98 @@ func (m *model) renderSelectionBox(maxWidth int) string {
 	return panelStyle.Width(panelWidth).Render(titleText + "\n" + listStr)
 }
 
+// isStandardRepo reports whether repo is one of the built-in repositories.
+func isStandardRepo(repo string) bool {
+	switch repo {
+	case "core", "extra", "multilib", "aur":
+		return true
+	default:
+		return false
+	}
+}
+
+// collectCustomRepos returns sorted, unique valid custom repository names
+// (excluding core, extra, multilib, and aur), preserving original case.
+func collectCustomRepos(packages []Package) []string {
+	seen := make(map[string]struct{})
+	var repos []string
+	for _, pkg := range packages {
+		if isStandardRepo(pkg.Source) || !isValidRepoName(pkg.Source) {
+			continue
+		}
+		if _, exists := seen[pkg.Source]; !exists {
+			seen[pkg.Source] = struct{}{}
+			repos = append(repos, pkg.Source)
+		}
+	}
+	sort.Strings(repos)
+	return repos
+}
+
+// installFilterHints renders the Install search-bar filter hints alongside
+// complete repo:<name>: tokens that fit without crowding the search input.
+func (m *model) installFilterHints(availableWidth int, repoFilters map[string]bool) (string, int, int) {
+	dimStyle := styleWithForeground(colorLightGray)
+
+	var hintParts []string
+	filters := []struct {
+		char rune
+		repo string
+	}{
+		{'c', "core"},
+		{'e', "extra"},
+		{'m', "multilib"},
+		{'a', "aur"},
+	}
+
+	for _, f := range filters {
+		text := string(f.char) + ":"
+		if repoFilters[f.repo] {
+			color, ok := sourceColors[f.repo]
+			if !ok {
+				color = colorWhite
+			}
+			hintParts = append(hintParts, styleBoldWithForeground(color).Render(text))
+		} else {
+			hintParts = append(hintParts, dimStyle.Render(text))
+		}
+	}
+
+	const rightPadding = 2
+	baseHints := strings.Join(hintParts, " ")
+	usedWidth := lipgloss.Width(baseHints)
+
+	// Reserve at least 40 chars (or half the bar on wide terminals) for the text input
+	// so narrow terminals never shrink or crowd the search bar.
+	minInputPaneWidth := max(40, availableWidth/2)
+	maxHintsTextWidth := availableWidth - minInputPaneWidth - rightPadding
+
+	for _, repo := range m.customRepos {
+		if isStandardRepo(repo) || !isValidRepoName(repo) {
+			continue
+		}
+		token := "repo:" + repo + ":"
+		tokenWidth := lipgloss.Width(token)
+		if usedWidth+1+tokenWidth > maxHintsTextWidth {
+			continue
+		}
+		if repoFilters[repo] {
+			hintParts = append(hintParts, styleBoldWithForeground(colorWhite).Render(token))
+		} else {
+			hintParts = append(hintParts, dimStyle.Render(token))
+		}
+		usedWidth += 1 + tokenWidth
+	}
+
+	hints := strings.Join(hintParts, " ")
+	hintsPaneWidth := lipgloss.Width(hints) + rightPadding
+	inputPaneWidth := availableWidth - hintsPaneWidth
+	if inputPaneWidth < 20 {
+		inputPaneWidth = 20
+	}
+	return hints, hintsPaneWidth, inputPaneWidth
+}
+
 // renderRepoSummary creates a color-coded summary of packages by repository.
 func (m *model) renderRepoSummary(pkgList []Package) string {
 	if len(pkgList) == 0 {
@@ -393,39 +485,8 @@ func (m *model) renderPackageListLayout(innerWidth, innerHeight int, activeColor
 
 		if displayMode == modeInstall {
 			repoFilters, _ := parseRepoFilter(m.textInput.Value())
-			dimStyle := styleWithForeground(colorLightGray)
-
-			var hintParts []string
-			filters := []struct {
-				char rune
-				repo string
-			}{
-				{'c', "core"},
-				{'e', "extra"},
-				{'m', "multilib"},
-				{'a', "aur"},
-			}
-
-			for _, f := range filters {
-				text := string(f.char) + ":"
-				if repoFilters[f.repo] {
-					color, ok := sourceColors[f.repo]
-					if !ok {
-						color = colorWhite
-					}
-					hintParts = append(hintParts, styleBoldWithForeground(color).Render(text))
-				} else {
-					hintParts = append(hintParts, dimStyle.Render(text))
-				}
-			}
-
-			hints := strings.Join(hintParts, " ")
 			availableWidth := innerWidth - 2
-			hintsPaneWidth := lipgloss.Width(hints) + 2
-			inputPaneWidth := availableWidth - hintsPaneWidth
-			if inputPaneWidth < 20 {
-				inputPaneWidth = 20
-			}
+			hints, hintsPaneWidth, inputPaneWidth := m.installFilterHints(availableWidth, repoFilters)
 
 			hintsView := lipgloss.NewStyle().
 				Width(hintsPaneWidth).
@@ -433,8 +494,22 @@ func (m *model) renderPackageListLayout(innerWidth, innerHeight int, activeColor
 				PaddingRight(2).
 				Render(hints)
 
+			tiView := m.textInput.View()
+			if lipgloss.Width(tiView) > inputPaneWidth {
+				ti := m.textInput
+				promptWidth := lipgloss.Width(ti.Prompt)
+				safeWidth := max(1, inputPaneWidth-promptWidth-1)
+				if ti.Width > safeWidth {
+					ti.Width = safeWidth
+				}
+				tiView = ti.View()
+				if lipgloss.Width(tiView) > inputPaneWidth {
+					tiView = truncateWithAnsi(tiView, inputPaneWidth)
+				}
+			}
+
 			inputLine = lipgloss.JoinHorizontal(lipgloss.Bottom,
-				lipgloss.NewStyle().Width(inputPaneWidth).Render(m.textInput.View()),
+				lipgloss.NewStyle().Width(inputPaneWidth).Render(tiView),
 				hintsView,
 			)
 		}

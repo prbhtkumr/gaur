@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -191,8 +193,20 @@ func TestUpdateKeyboardNavigation(t *testing.T) {
 }
 
 func TestGetDashboardDataWithMock(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "pacman.log")
+	logContent := "[2026-10-08T09:00:00+0000] [ALPM] installed pkg1 (1.0-1)\n"
+	if err := os.WriteFile(logPath, []byte(logContent), 0600); err != nil {
+		t.Fatalf("write fixture pacman.log: %v", err)
+	}
+	origLogPath := pacmanLogPath
+	pacmanLogPath = logPath
+	t.Cleanup(func() { pacmanLogPath = origLogPath })
+
 	mock := &MockCommandRunner{
 		RunFunc: func(name string, args ...string) ([]byte, error) {
+			if name == "grep" {
+				t.Errorf("unexpected grep subprocess call: %v", args)
+			}
 			switch name {
 			case "paru":
 				if args[0] == "-Qq" {
@@ -205,8 +219,6 @@ func TestGetDashboardDataWithMock(t *testing.T) {
 				if args[0] == "-Sl" {
 					return []byte("core pkg1 1.0-1 [installed]\n"), nil
 				}
-			case "grep":
-				return []byte(""), nil
 			}
 			return []byte(""), nil
 		},
@@ -224,6 +236,9 @@ func TestGetDashboardDataWithMock(t *testing.T) {
 
 	if dashMsg.data.TotalPackages != 2 {
 		t.Errorf("expected 2 packages, got %d", dashMsg.data.TotalPackages)
+	}
+	if len(dashMsg.data.RecentlyInstalled) != 1 || dashMsg.data.RecentlyInstalled[0].Name != "pkg1" {
+		t.Errorf("expected recent install pkg1 from fixture log, got %+v", dashMsg.data.RecentlyInstalled)
 	}
 }
 

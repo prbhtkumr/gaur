@@ -23,7 +23,8 @@ func TestSanitizeUntrusted(t *testing.T) {
 		{"strips OSC BEL terminated", "pre\x1b]0;evil title\x07post", "prepost"},
 		{"strips OSC ST terminated", "pre\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\post", "prelinkpost"},
 		{"strips DCS APC PM", "a\x1bPfoo\x1b\\b\x1b_bar\x07c\x1b^baz\x1b\\d", "abcd"},
-		{"strips unterminated CSI and OSC", "a\x1b[31;b", "a"},
+		{"strips unterminated CSI", "a\x1b[31", "a"},
+		{"strips unterminated OSC", "a\x1b]0;title", "a"},
 		{"strips lone trailing ESC", "abc\x1b", "abc"},
 		{"strips invalid utf8 byte", "a\xffb", "ab"},
 	}

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,171 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
+
+var pacmanLogPath = "/var/log/pacman.log"
+
+const (
+	pacmanLogBlockSize   = 32 * 1024 // 32 KiB
+	pacmanLogMaxLineSize = 64 * 1024 // 64 KiB
+)
+
+// parsePacmanInstallLine parses a single "[timestamp] [ALPM] installed <pkg> (<ver>)" line.
+func parsePacmanInstallLine(line []byte) (RecentPackage, bool) {
+	line = bytes.TrimSuffix(line, []byte{'\r'})
+	if len(line) == 0 {
+		return RecentPackage{}, false
+	}
+	parts := strings.Fields(string(line))
+	if len(parts) < 5 {
+		return RecentPackage{}, false
+	}
+	rawTS, scope, action, rawPkg, rawVer := parts[0], parts[1], parts[2], parts[3], parts[4]
+	if !strings.HasPrefix(rawTS, "[") || !strings.HasSuffix(rawTS, "]") {
+		return RecentPackage{}, false
+	}
+	if scope != "[ALPM]" || action != "installed" {
+		return RecentPackage{}, false
+	}
+	if !strings.HasPrefix(rawVer, "(") || !strings.HasSuffix(rawVer, ")") || len(rawVer) <= 2 {
+		return RecentPackage{}, false
+	}
+	pkg := sanitizeUntrusted(rawPkg)
+	if pkg == "" {
+		return RecentPackage{}, false
+	}
+	ts := rawTS
+	if len(ts) >= 17 && ts[0] == '[' && ts[11] == 'T' {
+		ts = ts[1:11] + " " + ts[12:17]
+	} else {
+		ts = strings.TrimSuffix(strings.TrimPrefix(ts, "["), "]")
+	}
+	return RecentPackage{
+		Name:      pkg,
+		Timestamp: sanitizeUntrusted(ts),
+	}, true
+}
+
+// readRecentPacmanInstalls scans r backward in fixed-size blocks and returns up to
+// limit distinct most-recent "[ALPM] installed <pkg> (<ver>)" entries.
+// Lines exceeding pacmanLogMaxLineSize are discarded safely to bound memory.
+func readRecentPacmanInstalls(ctx context.Context, r io.ReaderAt, size int64, limit int) ([]RecentPackage, error) {
+	if r == nil || size <= 0 || limit <= 0 {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	buf := make([]byte, pacmanLogBlockSize)
+	var carry []byte
+	discarding := false
+	offset := size
+	seen := make(map[string]bool, limit)
+	recent := make([]RecentPackage, 0, limit)
+
+	handleCompleteLine := func(line []byte) bool {
+		if len(line) == 0 {
+			return false
+		}
+		entry, ok := parsePacmanInstallLine(line)
+		if !ok || seen[entry.Name] {
+			return false
+		}
+		seen[entry.Name] = true
+		recent = append(recent, entry)
+		return len(recent) >= limit
+	}
+
+	for offset > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		readSize := int64(pacmanLogBlockSize)
+		if offset < readSize {
+			readSize = offset
+		}
+		offset -= readSize
+
+		n, err := r.ReadAt(buf[:readSize], offset)
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		chunk := buf[:n]
+
+		end := len(chunk)
+		for end > 0 {
+			nl := bytes.LastIndexByte(chunk[:end], '\n')
+			if nl == -1 {
+				segment := chunk[:end]
+				if !discarding {
+					if len(segment)+len(carry) > pacmanLogMaxLineSize {
+						discarding = true
+						carry = nil
+					} else {
+						newCarry := make([]byte, len(segment)+len(carry))
+						copy(newCarry, segment)
+						copy(newCarry[len(segment):], carry)
+						carry = newCarry
+					}
+				}
+				break
+			}
+
+			segment := chunk[nl+1 : end]
+			if discarding {
+				discarding = false
+				carry = nil
+			} else if len(segment)+len(carry) > pacmanLogMaxLineSize {
+				carry = nil
+			} else {
+				var line []byte
+				if len(carry) == 0 {
+					line = segment
+				} else {
+					line = make([]byte, len(segment)+len(carry))
+					copy(line, segment)
+					copy(line[len(segment):], carry)
+					carry = nil
+				}
+				if handleCompleteLine(line) {
+					return recent, nil
+				}
+			}
+			end = nl
+		}
+	}
+
+	if !discarding && len(carry) > 0 {
+		handleCompleteLine(carry)
+	}
+	return recent, nil
+}
+
+// readRecentPacmanInstallsFromFile validates that path is a regular file (without
+// following symlinks) and reads up to limit recent installs backward.
+func readRecentPacmanInstallsFromFile(ctx context.Context, path string, limit int) ([]RecentPackage, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("pacman log path is not a regular file: %s", path)
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) // #nosec G304 - path is pacmanLogPath (defaults to /var/log/pacman.log)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !finfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("pacman log file descriptor is not a regular file: %s", path)
+	}
+	return readRecentPacmanInstalls(ctx, f, finfo.Size(), limit)
+}
 
 // pacman -Sl marks every provider of an installed name. Prefer an exact
 // version match, retaining repository priority among equally good matches.
@@ -183,28 +350,8 @@ func getDashboardDataWithContext(ctx context.Context, c *Config, r ...CommandRun
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out, err := activeRunner.RunContext(ctx, "grep", " installed ", "/var/log/pacman.log")
+			recent, err := readRecentPacmanInstallsFromFile(ctx, pacmanLogPath, 5)
 			if err == nil {
-				var recent []RecentPackage
-				lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-				seen := make(map[string]bool)
-				for i := len(lines) - 1; i >= 0 && len(recent) < 5; i-- {
-					parts := strings.Fields(lines[i])
-					if len(parts) >= 4 {
-						pkg := sanitizeUntrusted(parts[3])
-						if !seen[pkg] {
-							ts := parts[0]
-							if len(ts) > 17 {
-								ts = ts[1:11] + " " + ts[12:17]
-							}
-							recent = append(recent, RecentPackage{
-								Name:      pkg,
-								Timestamp: sanitizeUntrusted(ts),
-							})
-							seen[pkg] = true
-						}
-					}
-				}
 				dataMu.Lock()
 				data.RecentlyInstalled = recent
 				dataMu.Unlock()
@@ -573,6 +720,94 @@ func parsePaccacheDryRunDetailed(output string) (int, string) {
 	return count, "0 B"
 }
 
+type repoStat struct {
+	name  string
+	count int
+	color lipgloss.Color
+}
+
+// buildRepoDistributionStats constructs repository distribution buckets with
+// exact count conservation: Core, Extra, Multilib, Foreign (-Qm), up to maxCustom
+// custom repositories (sorted by count desc, then name asc, excluding core, extra,
+// multilib, and aur), and Other (aggregating remaining custom repos and any "aur"
+// repository entry).
+func buildRepoDistributionStats(dist map[string]int, foreignCount int, maxCustom int) []repoStat {
+	type customEntry struct {
+		name  string
+		count int
+	}
+
+	var customRepos []customEntry
+	otherCount := 0
+	for repo, count := range dist {
+		if count <= 0 {
+			continue
+		}
+		if repo == "core" || repo == "extra" || repo == "multilib" {
+			continue
+		}
+		if repo == "aur" {
+			otherCount += count
+			continue
+		}
+		customRepos = append(customRepos, customEntry{name: repo, count: count})
+	}
+
+	sort.Slice(customRepos, func(i, j int) bool {
+		if customRepos[i].count != customRepos[j].count {
+			return customRepos[i].count > customRepos[j].count
+		}
+		return customRepos[i].name < customRepos[j].name
+	})
+
+	allStats := []repoStat{
+		{"Core", dist["core"], sourceColors["core"]},
+		{"Extra", dist["extra"], sourceColors["extra"]},
+		{"Multilib", dist["multilib"], sourceColors["multilib"]},
+		{"Foreign", foreignCount, sourceColors["aur"]},
+	}
+
+	customPalette := []lipgloss.Color{currentTheme.SelectedColor, currentTheme.HighlightColor}
+	limit := maxCustom
+	if limit < 0 {
+		limit = 0
+	}
+	if limit > len(customRepos) {
+		limit = len(customRepos)
+	}
+	for i := 0; i < limit; i++ {
+		color := customPalette[i%len(customPalette)]
+		allStats = append(allStats, repoStat{
+			name:  sanitizeUntrusted(customRepos[i].name),
+			count: customRepos[i].count,
+			color: color,
+		})
+	}
+	for i := limit; i < len(customRepos); i++ {
+		otherCount += customRepos[i].count
+	}
+	if otherCount > 0 {
+		allStats = append(allStats, repoStat{"Other", otherCount, currentTheme.DimText})
+	}
+	return allStats
+}
+
+func repoLegendWidth(stats []repoStat) int {
+	total := 0
+	for _, stat := range stats {
+		if stat.count <= 0 {
+			continue
+		}
+		cStr := fmt.Sprintf("%d", stat.count)
+		w := lipgloss.Width(stat.name)
+		if len(cStr) > w {
+			w = len(cStr)
+		}
+		total += w + 4
+	}
+	return total
+}
+
 func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) string {
 
 	activeColor := modeColors[m.mode]
@@ -778,33 +1013,14 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 	if m.dashboard.TotalPackages > 0 {
 		var repoBar strings.Builder
 
-		// Identify all repositories and group non-core/extra/multilib into "Other"
-		type repoStat struct {
-			name  string
-			count int
-			color lipgloss.Color
-		}
-
-		coreCount := m.dashboard.RepoDistribution["core"]
-		extraCount := m.dashboard.RepoDistribution["extra"]
-		multilibCount := m.dashboard.RepoDistribution["multilib"]
-		aurCount := m.dashboard.ForeignPackages
-
-		otherCount := 0
-		for repo, count := range m.dashboard.RepoDistribution {
-			if repo != "core" && repo != "extra" && repo != "multilib" {
-				otherCount += count
+		// Show up to 2 largest custom repos; fall back cleanly to "Other" on narrow terminals.
+		var allStats []repoStat
+		for maxCustom := 2; maxCustom >= 0; maxCustom-- {
+			candidate := buildRepoDistributionStats(m.dashboard.RepoDistribution, m.dashboard.ForeignPackages, maxCustom)
+			allStats = candidate
+			if repoLegendWidth(candidate) <= availableBarWidth {
+				break
 			}
-		}
-
-		allStats := []repoStat{
-			{"Core", coreCount, sourceColors["core"]},
-			{"Extra", extraCount, sourceColors["extra"]},
-			{"Multilib", multilibCount, sourceColors["multilib"]},
-			{"AUR", aurCount, sourceColors["aur"]},
-		}
-		if otherCount > 0 {
-			allStats = append(allStats, repoStat{"Other", otherCount, currentTheme.DimText})
 		}
 
 		// Calculate initial widths using floor
@@ -848,10 +1064,11 @@ func (m *model) renderDashboard(helpText string, innerWidth, innerHeight int) st
 		// Legend blocks below bar
 		renderBlock := func(label string, count int, color lipgloss.Color) string {
 			cStr := fmt.Sprintf("%d", count)
-			if len(label)%2 != len(cStr)%2 {
+			labelW := lipgloss.Width(label)
+			if labelW%2 != len(cStr)%2 {
 				cStr = " " + cStr
 			}
-			w := len(label)
+			w := labelW
 			if len(cStr) > w {
 				w = len(cStr)
 			}

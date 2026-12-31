@@ -14,6 +14,8 @@ func (m *model) handleAsyncMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncLoadingState()
 		if msg.err == nil {
 			m.repoPackages = msg.packages
+			m.customRepos = collectCustomRepos(msg.packages)
+			m.recalculateTextInputWidth()
 			m.statusMessage = fmt.Sprintf("Loaded %d packages", len(msg.packages))
 			return m, m.performFiltering()
 		}
